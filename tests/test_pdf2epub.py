@@ -956,16 +956,24 @@ class EdgeTests(unittest.TestCase):
         self.assertIn("No such file", err.getvalue())
         self.assertIn("missing.pdf", err.getvalue())
 
-        real = folder / "present.pdf"
+        real = folder / "Mobile Documents" / "com~apple~CloudDocs" / "present.pdf"
+        real.parent.mkdir(parents=True, exist_ok=True)
         _write_sample(real)
-        escaped = str(real).replace("present.pdf", "pre\\sent.pdf")
+        escaped = str(real).replace("Mobile Documents", "Mobile\\ Documents").replace("~", "\\~")
+        err = StringIO()
+        out = StringIO()
+        with redirect_stdout(out), redirect_stderr(err):
+            escaped_code = p2e.main([escaped])
+        self.assertEqual(escaped_code, 0, err.getvalue())
+        self.assertIn(str(real), err.getvalue())
+        self.assertIn("Wrote", out.getvalue())
+        self.assertTrue(real.with_suffix(".epub").is_file())
+
         err = StringIO()
         with redirect_stderr(err):
-            escaped_code = p2e.main([escaped])
-        self.assertEqual(escaped_code, 1)
+            still_missing = p2e.main([str(folder / "no\\such.pdf")])
+        self.assertEqual(still_missing, 1)
         self.assertIn("No such file", err.getvalue())
-        self.assertIn("without them", err.getvalue())
-        self.assertIn(str(real), err.getvalue())
 
     def test_convert_refuses_a_missing_locked_or_nearly_blank_pdf(self):
         folder = _out()

@@ -27,13 +27,7 @@ from pdf2epub_lib.text import junk_metadata
 
 def _missing_file(pdf_path: Path) -> FileNotFoundError:
     """FileNotFoundError(path) prints only the path, which looks like a blank error."""
-    message = f"No such file: {pdf_path}"
-    text = str(pdf_path)
-    if "\\" in text:
-        cleaned = _without_shell_escapes(text)
-        if cleaned != text and Path(cleaned).is_file():
-            message += f" The backslashes are part of the path. This file exists without them: {cleaned}"
-    return FileNotFoundError(message)
+    return FileNotFoundError(f"No such file: {pdf_path}")
 
 
 def _without_shell_escapes(text: str) -> str:
@@ -47,6 +41,24 @@ def _without_shell_escapes(text: str) -> str:
         out.append(text[index])
         index += 1
     return "".join(out)
+
+
+def resolve_shell_escaped_path(path: Path | str) -> Path:
+    """Use the real file when a quoted paste left shell backslashes in the path.
+
+    A path like ``Mobile\\ Documents/com\\~apple\\~CloudDocs`` is what the shell
+    prints for a drag-and-drop. Inside quotes those backslashes stay in the
+    argument. Drop them only when the path with the backslashes is missing and
+    the path without them is a file.
+    """
+    path = Path(path)
+    text = str(path)
+    if path.is_file() or "\\" not in text:
+        return path
+    cleaned = Path(_without_shell_escapes(text))
+    if cleaned != path and cleaned.is_file():
+        return cleaned
+    return path
 
 
 def _open_document(pdf_path: Path):
@@ -158,7 +170,7 @@ def convert(
     strip: list[str] | None = None,
     ocr: bool = False,
 ) -> Result:
-    pdf_path = Path(pdf_path)
+    pdf_path = resolve_shell_escaped_path(pdf_path)
     doc = _open_document(pdf_path)
     pages, image_cache = _read_pages(doc)
     ocr_pages = fill_sparse_pages(pdf_path, pages, all_pages=True) if ocr else 0

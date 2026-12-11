@@ -159,6 +159,7 @@ from pdf2epub_lib.publish import (
 
 from pdf2epub_lib.convert import (
     convert,
+    resolve_shell_escaped_path,
     slug,
 )
 from pdf2epub_lib.ocr import (
@@ -189,9 +190,12 @@ def main(argv: list[str] | None = None) -> int:
     )
     parser.add_argument("-v", "--verbose", action="store_true")
     args = parser.parse_args(argv)
+    pdf = resolve_shell_escaped_path(args.pdf)
+    if pdf != args.pdf:
+        print(f"Using {pdf}", file=sys.stderr)
     try:
         result = convert(
-            args.pdf,
+            pdf,
             output=args.output,
             title=args.title,
             author=args.author,
