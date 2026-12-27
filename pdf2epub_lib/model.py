@@ -116,6 +116,19 @@ hr.scene::after {
   font-size: 0.8em;
 }
 img.poster { width: 100%; }
+pre {
+  font-family: ui-monospace, "Source Code Pro", "Courier New", Courier, monospace;
+  font-size: 0.82em;
+  line-height: 1.35;
+  white-space: pre-wrap;
+  margin: 0.8em 0 1em;
+  text-indent: 0;
+}
+pre code { font-family: inherit; }
+p code, h1 code, h2 code, blockquote code {
+  font-family: ui-monospace, "Source Code Pro", "Courier New", Courier, monospace;
+  font-size: 0.92em;
+}
 """.strip()
 
 
@@ -124,6 +137,7 @@ class Style:
     italic: bool = False
     bold: bool = False
     smallcaps: bool = False
+    mono: bool = False
 
 
 @dataclass
@@ -138,6 +152,7 @@ class Span:
     chars: list[tuple[str, float, float]] = field(default_factory=list)
     ornament: bool = False
     spacewidth: float = 0.0
+    vertical: bool = False
 
 
 @dataclass
@@ -187,6 +202,24 @@ class Line:
         return bool(self.spans) and all(s.ornament or not s.text.strip() for s in self.spans) and any(
             s.ornament for s in self.spans
         )
+
+    @property
+    def mono(self) -> bool:
+        """True when this line is a code listing.
+
+        A type name set in a monospace face can be most of a sentence. That
+        sentence stays a paragraph. A listing is a line whose monospace letters
+        are at least three quarters of the letters.
+        """
+        mono = 0
+        other = 0
+        for span in self.spans:
+            count = sum(1 for ch in span.text if not ch.isspace())
+            if span.style.mono:
+                mono += count
+            else:
+                other += count
+        return mono > 0 and mono >= 3 * other
 
 
 def _span_boxes(span: Span) -> list[tuple[str, float]]:

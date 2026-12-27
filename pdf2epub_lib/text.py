@@ -14,7 +14,23 @@ def style_from_font_name(name: str) -> Style:
     italic = "italic" in cleaned or "oblique" in cleaned or cleaned.endswith("itali")
     bold = any(token in cleaned for token in ("bold", "semibold", "demi", "black", "heavy"))
     smallcaps = bool(re.search(r"small.?caps?|(?:^|[-_])sc\d", cleaned))
-    return Style(italic=italic, bold=bold, smallcaps=smallcaps)
+    mono = any(
+        token in cleaned
+        for token in (
+            "mono",
+            "courier",
+            "consol",
+            "cmtt",
+            "typewriter",
+            "inconsolata",
+            "firacode",
+            "sourcecode",
+            "menlo",
+            "monaco",
+            "nimbusmon",
+        )
+    )
+    return Style(italic=italic, bold=bold, smallcaps=smallcaps, mono=mono)
 
 
 def clean_chars(text: str) -> str:
@@ -78,6 +94,9 @@ def junk_metadata(value: str | None) -> bool:
     if re.search(r"\.(indd|pdf|docx?|pages|qxd)$", text, re.I):
         return True
     if re.match(r"(untitled|microsoft word|string[_ ])", text, re.I):
+        return True
+    # A Word default, not a person. "Administrator" shows up on converted .doc files.
+    if re.fullmatch(r"(administrator|admin|user|guest|unknown|anonymous|nobody)", text, re.I):
         return True
     return False
 
@@ -143,6 +162,10 @@ def render_pieces(pieces: list[tuple[Style, str]], kind: str) -> str:
             rendered = f"<em>{rendered}</em>"
         if style.bold and not (all_bold and kind in {"h1", "h2", "kicker", "byline"}):
             rendered = f"<strong>{rendered}</strong>"
+        # A listing is already wrapped in <pre><code>. An identifier inside a
+        # paragraph gets its own <code> so the face survives reflow.
+        if style.mono and kind != "pre":
+            rendered = f"<code>{rendered}</code>"
         parts.append(rendered)
     return "".join(parts)
 

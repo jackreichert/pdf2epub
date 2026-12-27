@@ -20,6 +20,10 @@ def block_html(block: Block) -> str:
     if block.kind == "scene":
         return '<hr class="scene"/>'
     inner = render_pieces(block.pieces, block.kind)
+    if block.kind == "pre":
+        if not inner.strip():
+            return ""
+        return f"<pre><code>{inner}</code></pre>"
     if not inner.strip():
         return ""
     tag = {
