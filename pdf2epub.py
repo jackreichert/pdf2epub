@@ -149,6 +149,8 @@ from pdf2epub_lib.chapters import (
     choose_title,
     chapter_visible,
     infer_book_title,
+    infer_cover_author,
+    choose_author,
 )
 
 from pdf2epub_lib.publish import (
