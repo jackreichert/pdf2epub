@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from pdf2epub_lib.layout import _is_section_label, _starts_list_item
+from pdf2epub_lib.layout import _catalog_entry, _is_section_label, _starts_list_item
 from pdf2epub_lib.model import Block, Page
 from pdf2epub_lib.text import _first_letter, ends_sentence, join_line_pieces
 
@@ -17,6 +17,8 @@ def _word_token(text: str, last: bool) -> str:
 def _continues_sentence(current: str, nxt: str, indented: bool, y_gap: float | None = None, size: float = 12.0) -> bool:
     """A wrapped line can continue a sentence. A new paragraph further down the page does not."""
     if _starts_list_item(nxt):
+        return False
+    if _catalog_entry(current) and _catalog_entry(nxt):
         return False
     head = _first_letter(nxt)
     # An indented quotation can sit a little below the line it continues.
@@ -211,10 +213,13 @@ def _destination_index(right_blocks: list[Block]) -> int | None:
     return dest_at
 
 
-def _joins_across_page(source: Block, dest: Block, dest_at: int) -> bool:
+def _joins_across_page(source: Block, dest: Block, right_blocks: list[Block], dest_at: int) -> bool:
     if dest.kind != "p" or dest.poster or dest.indented:
         return False
-    if dest_at > 0 and not _first_letter(dest.text).islower():
+    # A pull quote or a figure between the two halves starts a new sentence
+    # when the next words are capitalized. A running head does not.
+    between = right_blocks[:dest_at]
+    if any(item.kind != "note" for item in between) and not _first_letter(dest.text).islower():
         return False
     # A new bullet, or a new sentence, is not the previous page's unfinished line.
     if _starts_list_item(dest.text) or _is_section_label(source, dest):
@@ -260,7 +265,7 @@ def merge_across_pages(pages: list[Page], page_blocks: dict[int, list[Block]], h
         dest_at = _destination_index(right_blocks)
         if dest_at is None:
             continue
-        if not _joins_across_page(source, right_blocks[dest_at], dest_at):
+        if not _joins_across_page(source, right_blocks[dest_at], right_blocks, dest_at):
             continue
         source_blocks[source_at] = merge_text_blocks(source, right_blocks[dest_at])
         del right_blocks[dest_at]

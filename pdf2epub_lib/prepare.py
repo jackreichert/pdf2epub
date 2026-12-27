@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import re
 from collections import Counter
+from dataclasses import replace
 
 from pdf2epub_lib.model import Line, Page
 from pdf2epub_lib.text import normalize_furniture
@@ -18,6 +19,33 @@ def detect_body_size(pages: list[Page]) -> float:
     if not weights:
         return 11.0
     return weights.most_common(1)[0][0]
+
+
+def release_monospaced_body(pages: list[Page]) -> bool:
+    """A book set in Courier is prose.
+
+    A monospace face marks a listing when it is the exception. When almost
+    every letter uses that face, it is the body text. Hyphenated lines then
+    join, and a running head can still be removed.
+    """
+    mono = 0
+    other = 0
+    for page in pages:
+        for line in page.lines:
+            for span in line.spans:
+                count = sum(1 for ch in span.text if ch.isalpha())
+                if span.style.mono:
+                    mono += count
+                else:
+                    other += count
+    if mono < 200 or mono < other * 3:
+        return False
+    for page in pages:
+        for line in page.lines:
+            for span in line.spans:
+                if span.style.mono:
+                    span.style = replace(span.style, mono=False)
+    return True
 
 
 def heading_cutoff(pages: list[Page], body: float) -> float:
@@ -60,18 +88,25 @@ def strip_phrases(pages: list[Page], phrases: list[str]) -> None:
 
 
 _BOILERPLATE = ("all rights reserved", "article reprint", "this document is authorized", "for additional copies")
+_PAGE_MARK = re.compile(r"[\W_]*\d{1,4}[\W_]*")
 
 
 def _margin_candidates(pages: list[Page], body: float, counts: Counter[str]):
     zoned: list[tuple[Page, Line, str]] = []
     for page in pages:
         for line in page.lines:
-            in_zone = line.y1 > page.height * 0.90 or line.y0 < page.height * 0.09
-            # Running heads in technical manuals sit within a point of the body size.
-            if not in_zone or line.size > body * 1.05:
+            # A running head can sit above the page box, at a negative y.
+            off_page = line.y0 < -1 or line.y0 > page.height
+            in_zone = off_page or line.y1 > page.height * 0.90 or line.y0 < page.height * 0.09
+            # A running head sits within a point of the body size. A page number is
+            # often a few points larger, and it is still just a digit in the margin.
+            page_mark = bool(_PAGE_MARK.fullmatch(line.text.strip())) or line.text.strip().isdigit()
+            size_cap = body * 1.8 if page_mark else body * 1.05
+            if not in_zone or line.size > size_cap:
                 continue
             key = normalize_furniture(line.text)
-            if len(key) < 3 and not line.text.strip().isdigit():
+            page_mark = bool(_PAGE_MARK.fullmatch(line.text.strip()))
+            if len(key) < 3 and not line.text.strip().isdigit() and not page_mark:
                 continue
             zoned.append((page, line, key))
             if key:
@@ -136,7 +171,21 @@ def strip_furniture(pages: list[Page], body: float) -> None:
     repeated = {key for key, count in counts.items() if count >= max(3, int(0.12 * len(pages)))}
     drop_ids: set[int] = set()
     for _page, line, key in zoned:
-        if key in repeated or line.text.strip().isdigit() or any(phrase in key for phrase in _BOILERPLATE):
+        # A monospace row in the margin is a code line, not a page number.
+        page_mark = not line.mono and bool(_PAGE_MARK.fullmatch(line.text.strip()))
+        off_page = (line.y0 < -1 or line.y0 > _page.height) and len(line.text) <= 90 and not line.mono
+        # A chapter head such as "Appendix A: Execution Plans" repeats on that
+        # chapter's pages only, so it never reaches 12% of a long book. It often
+        # has no page number. A callout lower on the page is not in this zone.
+        running_head = bool(key) and counts[key] >= 3 and len(line.text) <= 80 and not line.mono
+        if (
+            key in repeated
+            or (not line.mono and line.text.strip().isdigit())
+            or page_mark
+            or off_page
+            or running_head
+            or any(phrase in key for phrase in _BOILERPLATE)
+        ):
             drop_ids.add(id(line))
     for _page, line, key in narrow:
         if key in repeated:

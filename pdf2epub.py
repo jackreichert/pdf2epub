@@ -104,6 +104,7 @@ from pdf2epub_lib.extract import (
     _space_vertical,
     _char_baseline,
     group_spans,
+    _insert_omitted_spaces,
     extract_lines,
     extract_images,
 )
@@ -111,6 +112,7 @@ from pdf2epub_lib.extract import (
 from pdf2epub_lib.prepare import (
     detect_body_size,
     heading_cutoff,
+    release_monospaced_body,
     strip_phrases,
     strip_furniture,
     dominant_color,

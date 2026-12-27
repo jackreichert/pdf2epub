@@ -47,9 +47,18 @@ def _can_join_stream(stream: _Stream, line) -> bool:
     x0_ok = abs(line.x0 - sx0) <= 18 or (
         0 <= line.x0 - sx0 <= 30 and abs(line.x1 - sx1) <= 16
     )
-    # A drop-cap wrap is indented a couple of ems, not a whole column away.
+    # A drop-cap wrap is indented a couple of ems and still shares the right
+    # edge. A paragraph's first line is indented too, and the next line returns
+    # to the margin. That next line may be short, so it does not share the edge.
     if line.x0 < sx0 - 10:
-        x0_ok = abs(line.x1 - sx1) <= 16 and sx0 - line.x0 <= 40
+        outdent = sx0 - line.x0
+        shares_right = abs(line.x1 - sx1) <= 16 and outdent <= 40
+        short_wrap = (
+            outdent <= max(line.size, 8) * 2.2
+            and line.x1 <= sx1 + 8
+            and line.x1 > sx0 + max(line.size * 2, 18)
+        )
+        x0_ok = shares_right or short_wrap
     if not x0_ok:
         return False
     # A short line far below a kicker belongs to the column underneath, not the kicker.
@@ -141,7 +150,9 @@ def _vertical_split(streams: list[_Stream]):
             gap_lo = left_stream.x1
             gap_hi = right_stream.x0
             gap = gap_hi - gap_lo
-            if gap < 6:
+            # A margin label sits a few points left of the line it names.
+            # The column fixtures leave about 20 points between columns.
+            if gap < 14:
                 continue
             if any(
                 _blocks_gutter(stream, gap_lo, gap_hi)
@@ -234,13 +245,21 @@ def _read_column_pair(left: list[_Stream], right: list[_Stream]):
 
 
 def _insert_wide_lines(lines, wide_streams: list[_Stream]):
+    """Put a wide line back at its vertical place in an already ordered column.
+
+    A line that shares the wide line's x-range and starts at or below it is the
+    anchor. A label that does not share that x-range, but sits entirely under
+    the wide line, is an anchor too. Otherwise a long code row is pushed below
+    the next language name.
+    """
     ordered = list(lines)
     for stream in sorted(wide_streams, key=lambda item: (item.y0, item.x0)):
         block = stream.sorted_lines()
         index = len(ordered)
         for at, line in enumerate(ordered):
             overlaps = line.x0 < stream.x1 - 4 and stream.x0 < line.x1 - 4
-            if overlaps and line.y0 >= stream.y0 - 1:
+            below = line.y0 > stream.y1 + 1
+            if below or (overlaps and line.y0 >= stream.y0 - 1):
                 index = at
                 break
         ordered[index:index] = block
@@ -294,9 +313,14 @@ def merge_baseline_fragments(lines: list[Line]) -> list[Line]:
             size = max(merged[-1].size, line.size, 1.0)
             left_width = merged[-1].x1 - merged[-1].x0
             right_width = line.x1 - line.x0
-            # Two full lines with a gutter between them are columns. A list
-            # number is narrower than that gutter, so it still joins.
-            if left_width > gap * 2 and right_width > gap * 2 and gap > size * 0.45:
+            # Two full lines with a gutter between them are columns. A word
+            # space is only a few points, and a list number is narrower still.
+            if (
+                gap >= 14
+                and left_width > gap * 2
+                and right_width > gap * 2
+                and gap > size * 0.45
+            ):
                 merged.append(line)
                 continue
             if 0 < gap <= size * 0.95 and not _duplicate_fragment(merged[-1], line):
@@ -318,6 +342,14 @@ def order_items(items, page_width: float):
     ]
     body = merge_baseline_fragments([item for item in items if item not in margin])
     return _order_body(body, page_width) + sorted(margin, key=lambda item: (item.y0, item.x0))
+
+
+def _catalog_entry(text: str) -> bool:
+    """A contents line ends with its page number. The next entry is not a wrap."""
+    stripped = text.strip()
+    if len(stripped) > 80 or not re.search(r"\d{1,4}$", stripped):
+        return False
+    return bool(re.match(r"(?:\d+(?:\.\d+)+\s+)?[A-Z]", stripped))
 
 
 def _starts_list_item(text: str) -> bool:
@@ -361,6 +393,12 @@ def paragraph_gap_limit(lines: list[Line], body: float) -> float:
 
 
 def same_paragraph(prev: Line, line: Line, margin: float, body: float, gap_limit: float | None = None) -> bool:
+    # A code listing is one visual line per row. Joining those rows with a space
+    # turns `of int` and the next statement into one sentence.
+    if line.mono or prev.mono:
+        return False
+    if _catalog_entry(prev.text) and _catalog_entry(line.text):
+        return False
     # A small-caps name on a body line can shift that line's size by about a point.
     if abs(line.size - prev.size) > max(1.25, body * 0.12):
         return False
