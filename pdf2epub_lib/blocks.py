@@ -80,6 +80,8 @@ def build_blocks(page: Page, body: float, h1_cut: float, body_color: int, image_
 
 
 def classify_group(group: list[Line], text: str, body: float, h1_cut: float) -> str:
+    if group and all(line.mono for line in group) and not any(line.ornament for line in group):
+        return "pre"
     if any(line.ornament for line in group) and len(text) < 2:
         return "scene"
     size = group[0].size
@@ -222,11 +224,62 @@ def _drop_edge_scenes(blocks: list[Block]) -> list[Block]:
     return collapsed
 
 
+def _coalesce_code(blocks: list[Block]) -> list[Block]:
+    """Join consecutive code lines into one preformatted block, keeping the indent."""
+    merged: list[Block] = []
+    index = 0
+    while index < len(blocks):
+        block = blocks[index]
+        if block.kind != "pre":
+            merged.append(block)
+            index += 1
+            continue
+        run = [block]
+        index += 1
+        while index < len(blocks):
+            nxt = blocks[index]
+            prev = run[-1]
+            if nxt.kind != "pre" or nxt.page != prev.page or nxt.y0 + 2 < prev.y0:
+                break
+            if nxt.y0 - prev.y0 > max(prev.size * 3.2, 22):
+                break
+            run.append(nxt)
+            index += 1
+        merged.append(_code_block(run))
+    return merged
+
+
+def _code_block(run: list[Block]) -> Block:
+    base = min(block.x0 for block in run)
+    cell = max(run[0].size * 0.6, 1)
+    pieces: list[tuple] = []
+    for offset, block in enumerate(run):
+        cells = int(round((block.x0 - base) / cell))
+        cells = max(0, min(cells, 32))
+        if offset and pieces:
+            style, text = pieces[-1]
+            pieces[-1] = (style, text + "\n")
+        if cells and block.pieces:
+            pieces.append((block.pieces[0][0], " " * cells))
+        pieces.extend(block.pieces)
+    head = run[0]
+    return Block(
+        kind="pre",
+        pieces=pieces,
+        size=head.size,
+        page=head.page,
+        y0=min(block.y0 for block in run),
+        y1=max(block.y1 for block in run),
+        x0=base,
+        nlines=sum(block.nlines for block in run),
+    )
+
+
 def refine_blocks(blocks: list[Block], body_color: int) -> list[Block]:
     stacked = _stack_headings(blocks)
     _label_roles(stacked, body_color)
     trimmed = _drop_edge_scenes(stacked)
-    return rejoin_pull_quotes(absorb_split_pulls(attach_drop_caps(trimmed)))
+    return _coalesce_code(rejoin_pull_quotes(absorb_split_pulls(attach_drop_caps(trimmed))))
 
 
 def attach_drop_caps(blocks: list[Block]) -> list[Block]:

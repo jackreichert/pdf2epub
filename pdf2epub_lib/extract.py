@@ -71,17 +71,37 @@ def _vertical_direction(raw) -> bool:
         return False
 
 
-def _space_vertical(chars):
-    """Keep upright-reading order for text set on a vertical baseline, and split words."""
+def _axis_span(item) -> tuple[float, float]:
+    """Vertical ink of one glyph. The baseline is one edge of a rotated box."""
+    y0 = item[3]
+    baseline = item[4] if len(item) > 4 else y0
+    return min(y0, baseline), max(y0, baseline)
+
+
+def _space_vertical(chars, spacewidth: float = 0):
+    """Keep stream order for text on a vertical baseline, and split words.
+
+    The hole between glyph boxes is the gap. Origin-to-origin distance is large
+    after a wide letter such as m, and that is not a word space.
+    """
     if len(chars) < 2:
         return list(chars)
-    positions = [item[4] if len(item) > 4 else item[3] for item in chars]
-    steps = [abs(positions[index] - positions[index - 1]) for index in range(1, len(positions))]
-    typical = statistics.median(steps) if steps else 0
+    spans = [_axis_span(item) for item in chars]
+    downward = spans[-1][1] < spans[0][1]
+    gaps = []
+    for prev, nxt in zip(spans, spans[1:]):
+        gaps.append(prev[0] - nxt[1] if downward else nxt[0] - prev[1])
+    if spacewidth > 0:
+        threshold = max(spacewidth * 0.7, 1.4)
+    else:
+        positive = [gap for gap in gaps if gap > 0.4]
+        typical = statistics.median(positive) if positive else 0
+        threshold = max(typical * 2.2, 1.4)
     spaced = [chars[0]]
-    for index, item in enumerate(chars[1:], start=1):
-        if typical and steps[index - 1] > typical * 1.75:
-            spaced.append((" ", item[1], item[1], item[3], positions[index]))
+    for gap, item in zip(gaps, chars[1:]):
+        if gap >= threshold and spaced[-1][0] != " " and item[0] != " ":
+            baseline = item[4] if len(item) > 4 else item[3]
+            spaced.append((" ", item[1], item[1], item[3], baseline))
         spaced.append(item)
     return spaced
 
@@ -91,6 +111,60 @@ def _char_baseline(item, y0: float, size: float) -> float:
     if isinstance(origin, (tuple, list)) and len(origin) >= 2:
         return float(origin[1])
     return y0 + size * 0.8
+
+
+def _ink_right(item) -> float | None:
+    """Right edge of a glyph that actually takes space. A ligature's extra letter can be zero-width."""
+    if item[2] > item[1] + 0.2:
+        return item[2]
+    return None
+
+
+def _insert_omitted_spaces(chars, spacewidth: float, size: float):
+    """Put back a word space that the PDF stored only as a gap between glyphs.
+
+    Listings and some body fonts omit the space character and leave a gap the
+    width of a space. A zero-width ligature piece must not look like that gap.
+    Letterspaced display type has a similar gap between every letter, and that
+    stays untouched so the tracker can collapse it later.
+    """
+    if len(chars) < 2:
+        return list(chars)
+    width = spacewidth if spacewidth > 0 else size * 0.25
+    threshold = max(width * 0.8, size * 0.22, 1.2)
+    gaps: list[float] = []
+    last_right = _ink_right(chars[0])
+    for item in chars[1:]:
+        gaps.append(0.0 if last_right is None else item[1] - last_right)
+        right = _ink_right(item)
+        if right is not None:
+            last_right = right
+    wide = [gap for gap in gaps if gap >= threshold]
+    if len(wide) >= 4 and len(wide) >= 0.6 * len(gaps):
+        typical = statistics.median(wide)
+        even = sum(1 for gap in wide if abs(gap - typical) <= max(typical * 0.35, 0.8))
+        if even >= 0.7 * len(wide):
+            return list(chars)
+    cell = width >= size * 0.45
+    out = [chars[0]]
+    last_right = _ink_right(chars[0])
+    last_char = chars[0][0]
+    for nxt in chars[1:]:
+        gap = 0.0 if last_right is None else nxt[1] - last_right
+        if gap >= threshold and last_char != " " and nxt[0] != " ":
+            count = int(round(gap / width)) if cell else 1
+            count = max(1, min(count, 16))
+            y0 = nxt[3]
+            baseline = nxt[4] if len(nxt) > 4 else y0
+            start = last_right if last_right is not None else nxt[1]
+            for _ in range(count):
+                out.append((" ", start, nxt[1], y0, baseline))
+        out.append(nxt)
+        right = _ink_right(nxt)
+        if right is not None:
+            last_right = right
+            last_char = nxt[0]
+    return out
 
 
 def group_spans(spans: list[Span]) -> list[list[Span]]:
@@ -113,7 +187,11 @@ def group_spans(spans: list[Span]) -> list[list[Span]]:
         current: list[Span] = []
         right_edge = None
         for span in cluster:
+            # One missing space is still the same line. A column gutter is wider.
             limit = max(span.size * 0.5, 3.5)
+            if current and span.style.mono and all(item.style.mono for item in current):
+                cell = max(span.spacewidth, current[-1].spacewidth, span.size * 0.55)
+                limit = max(limit, cell * 1.35)
             same_size = True
             if current:
                 sizes = [item.size for item in current] + [span.size]
@@ -125,7 +203,19 @@ def group_spans(spans: list[Span]) -> list[list[Span]]:
                 and span.x1 <= right_edge - 4
                 and (span.x1 - span.x0) < (right_edge - current[0].x0) * 0.35
             )
-            if current and right_edge is not None and same_size and span.x0 <= right_edge + limit and not overlaps_previous:
+            # A rotated label's median baseline sits next to a tick such as "0.06".
+            turned = current and (
+                span.vertical != current[-1].vertical
+                or (span.vertical and right_edge is not None and span.x0 >= right_edge - 1)
+            )
+            if (
+                current
+                and right_edge is not None
+                and same_size
+                and span.x0 <= right_edge + limit
+                and not overlaps_previous
+                and not turned
+            ):
                 current.append(span)
                 right_edge = max(right_edge, span.x1)
                 continue
@@ -211,7 +301,13 @@ def _spans_from_trace(raw, catalog: list[FontRec]) -> list[Span]:
         return [_ornament_span(size, style, as_int_color(raw.get("color")), spacewidth, ornament_box, ornament_baseline)]
     # One PDF text object can hold several visual lines. Split on baseline.
     # Vertical credits stay in stream order; a y-sort would reverse them.
-    groups = [_space_vertical(chars)] if _vertical_direction(raw) else _baseline_groups(chars, size)
+    vertical = _vertical_direction(raw)
+    if vertical:
+        groups = [_space_vertical(chars, spacewidth)]
+    else:
+        groups = [
+            _insert_omitted_spaces(group, spacewidth, size) for group in _baseline_groups(chars, size)
+        ]
     ornament_font = any(token in font_name.lower() for token in ("ornament", "dingbat", "wingding"))
     color = as_int_color(raw.get("color"))
     spans = []
@@ -229,6 +325,7 @@ def _spans_from_trace(raw, catalog: list[FontRec]) -> list[Span]:
                 chars=group,
                 ornament=ornament_font or (private > 0 and kept == 0),
                 spacewidth=spacewidth,
+                vertical=vertical,
             )
         )
     return spans
