@@ -9,7 +9,12 @@ from pdf2epub_lib.model import Block, Chapter, Page
 from pdf2epub_lib.text import junk_metadata, smart_case
 
 def page_has_h1(blocks: list[Block], h1_cut: float) -> bool:
-    return any(block.kind == "h1" and block.size >= h1_cut - 0.2 for block in blocks)
+    """A wrapped title can sit just under the single-line cutoff."""
+    return any(
+        block.kind == "h1"
+        and (block.size >= h1_cut - 0.2 or (block.nlines >= 2 and block.size >= h1_cut * 0.9))
+        for block in blocks
+    )
 
 
 def chapter_body_chars(blocks: list[Block]) -> int:
@@ -22,6 +27,20 @@ def _outline_adds_a_qualifier(outline: str, visual: str) -> bool:
 
 def _generic_outline_prefix(outline: str) -> bool:
     return outline.split(":", 1)[0].strip().casefold() in {"article", "chapter"}
+
+
+def _image_bookmark(title: str) -> bool:
+    """A per-page scan export, such as Image 0001.tif or scan 12."""
+    text = title.strip()
+    if re.search(r"\.(?:tiff?|jpe?g|png|gif|bmp)\b", text, re.I):
+        return True
+    return bool(re.fullmatch(r"(?:image|img|scan)[ _-]?\d+(?:\.\w+)?", text, re.I))
+
+
+def _mostly_page_markers(level1: list[tuple[str, int]]) -> bool:
+    """Drop an outline only when it is a list of scan files, not artboard chapter names."""
+    markers = sum(1 for title, _page in level1 if _scan_page_name(title) or _image_bookmark(title))
+    return markers * 5 >= len(level1) * 4
 
 
 def _scan_page_name(title: str) -> bool:
@@ -38,6 +57,8 @@ def outline_is_filename(title: str) -> bool:
     """Artboard names exported as bookmarks, not titles a reader would see."""
     text = title.strip()
     if not text or junk_metadata(text):
+        return True
+    if _image_bookmark(text):
         return True
     if re.search(r"\bv\.?\s*f\b|\bbody\b|\(\d+\)", text, re.I):
         return True
@@ -60,7 +81,9 @@ def outline_starts(doc) -> dict[int, str]:
             continue
         entries.append((int(item[0]), str(item[1]).strip(), int(item[2])))
     level1 = [(title, page) for level, title, page in entries if level == 1]
-    if level1 and all(_scan_page_name(title) for title, _page in level1):
+    # A scan often bookmarks every page with a file name. A few real titles
+    # still count; a dump of file names does not.
+    if level1 and _mostly_page_markers(level1):
         return {}
     distinct = {page for _title, page in level1}
     if len(distinct) < 2:
@@ -339,10 +362,14 @@ def _looks_like_byline(text: str) -> bool:
     if not words:
         return False
     fillers = {"a", "an", "the", "of", "with", "for", "to", "in", "on", "from", "by"}
-    if any(word.casefold() in fillers for word in words):
+    # "Donald A. Norman" uses the initial A. The article "a" is longer than one letter.
+    if any(len(word) > 1 and word.casefold() in fillers for word in words):
         return False
 
     if any(word.casefold() == "and" for word in words):
+        # "Principles, Patterns, and Practices" is a list. "Freeman and Pryce" is not.
+        if "," in text:
+            return False
         sides: list[list[str]] = [[]]
         for word in words:
             if word.casefold() == "and":
@@ -359,6 +386,30 @@ def _looks_like_byline(text: str) -> bool:
     if not all(word[:1].isupper() for word in words):
         return False
     return any(re.fullmatch(r"[A-Za-z]", word) for word in words)
+
+
+def _stacked_title_lines(pool, seeds, title_size: float):
+    """OCRia jitters a stacked title by a few points. Keep the lines that touch.
+
+    The author sits a gap below that stack, so a similar point size there stays
+    a byline.
+    """
+    chosen = list(seeds)
+    changed = True
+    while changed:
+        changed = False
+        top = min(line.y0 for line in chosen)
+        bottom = max(line.y1 for line in chosen)
+        for line in pool:
+            if any(line is item for item in chosen) or line.size < title_size * 0.7:
+                continue
+            if _looks_like_byline(_cover_text(line)):
+                continue
+            if line.y0 - bottom <= 8 or top - line.y1 <= 8:
+                chosen.append(line)
+                changed = True
+    chosen.sort(key=lambda line: (line.y0, line.x0))
+    return chosen
 
 
 def _cover_parts(pages: list[Page]) -> tuple[str, str, str, bool]:
@@ -381,6 +432,12 @@ def _cover_parts(pages: list[Page]) -> tuple[str, str, str, bool]:
         title_pool = ordered
     title_size = max(line.size for line in title_pool)
     title_lines = [line for line in title_pool if abs(line.size - title_size) <= 0.6]
+    source = next(
+        (page for page in pages if any(line is ordered[0] for line in page.lines)),
+        None,
+    )
+    if source is not None and source.ocr:
+        title_lines = _stacked_title_lines(title_pool, title_lines, title_size)
     # "grokking" can sit above the larger word "Simplicity". Keep that lead-in.
     title_top = min(line.y0 for line in title_lines)
     kickers = [
@@ -480,8 +537,31 @@ def _cover_parts(pages: list[Page]) -> tuple[str, str, str, bool]:
 
 
 def infer_cover_author(pages: list[Page]) -> str:
-    """The name under the title when the PDF metadata has no author."""
-    return _cover_parts(pages)[2]
+    """The name under the title when the PDF metadata has no author.
+
+    A scanned cover can miss the display title and still show the byline.
+    When the page we trust for the title has no byline, use a large credit
+    on an earlier front page.
+    """
+    author = _cover_parts(pages)[2]
+    if author:
+        return author
+    for page in pages[:8]:
+        lines = _front_lines(page)
+        if not lines:
+            continue
+        if _is_contents_page(lines) or _is_chapter_opener(lines) or _is_front_label(lines):
+            break
+        size = max(line.size for line in lines)
+        if size < 18:
+            continue
+        for line in lines:
+            if not (size * 0.7 <= line.size <= size - 0.6):
+                continue
+            text = _cover_text(line)
+            if _looks_like_byline(text):
+                return text
+    return ""
 
 
 def choose_author(meta_author: str | None, cover_author: str | None) -> str:

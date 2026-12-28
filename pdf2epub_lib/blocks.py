@@ -86,6 +86,9 @@ def classify_group(group: list[Line], text: str, body: float, h1_cut: float) -> 
         return "scene"
     size = group[0].size
     length = len(text)
+    # A clock face or a figure number is not a chapter. A year can be a title.
+    if re.fullmatch(r"\d{3,}", text.strip()) and not re.fullmatch(r"(?:19|20)\d{2}", text.strip()):
+        return "p"
     # A long deck can be larger than body text. Titles stay within a handful of words.
     if size >= h1_cut and length <= 180 and len(group) <= 6 and len(text.split()) <= 16:
         return "h1"
@@ -149,6 +152,73 @@ def place_images(blocks: list[Block], page: Page, image_names: dict[int, str]) -
     return blocks
 
 
+def _title_fragment(block: Block) -> bool:
+    """One line of a stacked chapter title, not a sentence."""
+    if block.kind not in {"h1", "h2"}:
+        return False
+    text = block.text.strip()
+    if not text or text[-1] in ".,;:?!":
+        return False
+    words = text.split()
+    return 1 <= len(words) <= 4 and len(text) <= 32
+
+
+def _kicker_above_title(previous: Block, block: Block) -> bool:
+    """A one-word label such as ARTICLE sits above the title. It is not a title line."""
+    text = previous.text.strip()
+    if re.match(r"(chapter|part|section|appendix)\b", text, re.I):
+        return True
+    return len(text.split()) == 1 and len(text) < 12 and len(block.text.split()) >= 3
+
+
+def _title_stack(previous: Block, block: Block) -> bool:
+    """Short display lines piled a few points apart are one wrapped title.
+
+    OCRia sizes the lines of one title a few points apart, so the smaller
+    line is an h2 or stays just under the chapter cutoff.
+    """
+    if previous.page != block.page or previous.kind not in {"h1", "h2"}:
+        return False
+    # A title already joined from short lines can take another short line.
+    # A finished one-line heading cannot.
+    if not _title_fragment(block):
+        return False
+    if previous.nlines < 2 and not _title_fragment(previous):
+        return False
+    if block.y0 - previous.y1 > 10:
+        return False
+    larger = max(previous.size, block.size)
+    smaller = min(previous.size, block.size)
+    if larger < 18 or smaller < larger * 0.65:
+        return False
+    return not _kicker_above_title(previous, block)
+
+
+def _wrapped_title_tail(block: Block) -> bool:
+    """The next line of a wrapped title is short, or it continues in lowercase."""
+    text = block.text.strip()
+    if not text:
+        return False
+    if text[:1].islower():
+        return True
+    return len(text.split()) <= 3 or len(text) <= 24
+
+
+def _same_heading(previous: Block, block: Block) -> bool:
+    """Two display lines are one wrapped title.
+
+    A printed face matches within a point. OCRia can report the second line
+    several points smaller, while its top still sits on the line above.
+    Two long statements whose boxes overlap stay separate headings.
+    """
+    gap = block.y0 - previous.y1
+    if abs(block.size - previous.size) < 1.2 and gap < max(block.size * 0.85, 8):
+        return True
+    if gap > 6 or abs(block.size - previous.size) > max(6.0, previous.size * 0.22):
+        return False
+    return _wrapped_title_tail(block)
+
+
 def _stack_headings(blocks: list[Block]) -> list[Block]:
     merged: list[Block] = []
     for block in blocks:
@@ -159,19 +229,22 @@ def _stack_headings(blocks: list[Block]) -> list[Block]:
             and len(block.text) < 80
         ):
             block.kind = "byline"
-        if (
-            merged
-            and block.kind == "h1"
+        same_face = bool(merged) and (
+            block.kind == "h1"
             and merged[-1].kind == "h1"
             and block.page == merged[-1].page
-            and abs(block.size - merged[-1].size) < 1.2
-            and block.y0 - merged[-1].y1 < max(block.size * 0.85, 8)
-        ):
+            and _same_heading(merged[-1], block)
+        )
+        if same_face or (merged and _title_stack(merged[-1], block)):
             # "ARTICLE" above the real title is a kicker, not the first line of the title.
-            if len(merged[-1].text.split()) <= 2 and len(merged[-1].text) < 18 and len(block.text.split()) >= 3:
+            if same_face and len(merged[-1].text.split()) <= 2 and len(merged[-1].text) < 18 and len(block.text.split()) >= 3:
                 merged[-1].kind = "kicker"
             else:
+                size = max(merged[-1].size, block.size)
                 merged[-1] = merge_text_blocks(merged[-1], block, " ")
+                merged[-1].size = size
+                if size >= 18:
+                    merged[-1].kind = "h1"
                 continue
         merged.append(block)
     return merged
