@@ -307,6 +307,8 @@ class Page:
     images: list[RawImage]
     poster_jpeg: bytes | None = None
     poster: bool = False
+    # True once OCRia-nano-1 replaced this page's text layer.
+    ocr: bool = False
 
 
 @dataclass

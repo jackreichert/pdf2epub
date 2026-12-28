@@ -169,6 +169,7 @@ from pdf2epub_lib.convert import (
 from pdf2epub_lib.ocr import (
     fill_sparse_pages,
     lines_from_items,
+    refine_ocr_lines,
 )
 
 

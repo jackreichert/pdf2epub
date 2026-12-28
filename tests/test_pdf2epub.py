@@ -2396,6 +2396,192 @@ class OcrTests(unittest.TestCase):
         self.assertIn("CLI Scan", out.getvalue())
         self.assertTrue(epub_path.is_file())
 
+    def test_ocr_drops_a_running_head_and_a_page_number(self):
+        page = p2e.Page(1, 500, 720, [], [])
+        parser = SimpleNamespace(
+            parse=lambda _path: SimpleNamespace(
+                pages=[
+                    SimpleNamespace(
+                        page_num=1,
+                        text_items=[
+                            SimpleNamespace(
+                                text="Running Head",
+                                x=180.0,
+                                y=36.0,
+                                width=120.0,
+                                height=11.0,
+                                font_size=11.0,
+                                font_name="OCR",
+                            ),
+                            SimpleNamespace(
+                                text="A scanned paragraph about water quality stayed clear.",
+                                x=72.0,
+                                y=120.0,
+                                width=400.0,
+                                height=12.0,
+                                font_size=12.0,
+                                font_name="OCR",
+                            ),
+                            SimpleNamespace(
+                                text="39",
+                                x=250.0,
+                                y=680.0,
+                                width=16.0,
+                                height=9.0,
+                                font_size=9.0,
+                                font_name="OCR",
+                            ),
+                        ],
+                        blocks=[
+                            SimpleNamespace(kind="page_header", text_item_indices=[0], bbox=None),
+                            SimpleNamespace(kind="paragraph", text_item_indices=[1], bbox=None),
+                            SimpleNamespace(kind="page_footer", text_item_indices=[2], bbox=None),
+                        ],
+                    )
+                ]
+            )
+        )
+        self.assertEqual(p2e.fill_sparse_pages(Path("unused.pdf"), [page], parser=parser), 1)
+        self.assertTrue(page.ocr)
+        text = "\n".join(line.text for line in page.lines)
+        self.assertIn("water quality", text)
+        self.assertNotIn("Running Head", text)
+        self.assertNotIn("39", text)
+
+    def test_ocr_size_noise_stays_prose_and_a_statement_stays_code(self):
+        body = 11.4
+        page = p2e.Page(
+            1,
+            500,
+            720,
+            [
+                _line(72, 280, 100, "21.1 How to decide what matters?", size=13.8),
+                _line(72, 210, 140, "6.1 Storage", size=13.7),
+                _line(72, 430, 180, "The disappoint-", size=13.6),
+                _line(72, 430, 194, "ments continued in the", size=11.4),
+                _line(72, 220, 208, "student projects.", size=9.1),
+                _line(96, 360, 236, "void backspace(Cursor cursor);", size=11.4),
+                _line(96, 340, 250, "void delete(Cursor cursor);", size=13.5),
+            ],
+            [],
+            ocr=True,
+        )
+        digital = p2e.Page(2, 500, 720, [_line(72, 430, 180, "The disappoint-", size=13.6)], [])
+        p2e.refine_ocr_lines([page, digital], body)
+        self.assertAlmostEqual(digital.lines[0].size, 13.6)
+        self.assertAlmostEqual(page.lines[0].size, 13.8)
+        self.assertAlmostEqual(page.lines[1].size, 13.7)
+        self.assertAlmostEqual(page.lines[2].size, body)
+        self.assertAlmostEqual(page.lines[4].size, body)
+        self.assertTrue(page.lines[5].mono)
+        self.assertTrue(page.lines[6].mono)
+        blocks = p2e.build_blocks(page, body, body * 1.9, 0, {})
+        headings = [block.text for block in blocks if block.kind == "h2"]
+        prose = " ".join(block.text for block in blocks if block.kind == "p")
+        code = "\n".join(block.text for block in blocks if block.kind == "pre")
+        self.assertEqual(headings, ["21.1 How to decide what matters?", "6.1 Storage"])
+        self.assertIn("The disappointments continued in the student projects.", prose)
+        self.assertIn("void backspace(Cursor cursor);", code)
+        self.assertIn("void delete(Cursor cursor);", code)
+
+    def test_a_wrapped_ocr_sentence_is_not_a_heading(self):
+        body = 12.8
+        page = p2e.Page(
+            1,
+            500,
+            720,
+            [
+                _line(72, 430, 100, "Welcome changing requirements, even late in development. Agile", size=20),
+                _line(72, 420, 128, "processes harness change for the customer's advantage.", size=12.8),
+                _line(72, 280, 180, "6.1 Storage", size=16.5),
+                _line(72, 430, 210, "The module keeps one value.", size=12.8),
+                _line(72, 460, 250, "Working software is the primary measure of progress.", size=20),
+                _line(72, 430, 278, "The team delivers a useful increment.", size=12.8),
+            ],
+            [],
+            ocr=True,
+        )
+        p2e.refine_ocr_lines([page], body)
+        self.assertAlmostEqual(page.lines[0].size, body)
+        self.assertAlmostEqual(page.lines[2].size, 16.5)
+        blocks = p2e.build_blocks(page, body, body * 1.9, 0, {})
+        headings = [block.text for block in blocks if block.kind in {"h1", "h2"}]
+        prose = " ".join(block.text for block in blocks if block.kind == "p")
+        self.assertEqual(headings, ["6.1 Storage"])
+        self.assertAlmostEqual(page.lines[4].size, body)
+        self.assertIn("Welcome changing requirements", prose)
+        self.assertIn("customer's advantage", prose)
+        self.assertIn("primary measure of progress", prose)
+
+    def test_an_uncertain_ocr_word_is_dropped(self):
+        page = p2e.Page(1, 500, 720, [], [])
+        parser = SimpleNamespace(
+            parse=lambda _path: SimpleNamespace(
+                pages=[
+                    SimpleNamespace(
+                        page_num=1,
+                        text_items=[
+                            SimpleNamespace(
+                                text="IBTSOT",
+                                x=40.0,
+                                y=20.0,
+                                width=200.0,
+                                height=80.0,
+                                font_size=80.0,
+                                font_name="OCR",
+                                confidence=0.46,
+                            ),
+                            SimpleNamespace(
+                                text="DODD",
+                                x=80.0,
+                                y=240.0,
+                                width=80.0,
+                                height=29.0,
+                                font_size=29.0,
+                                font_name="OCR",
+                                confidence=0.60,
+                            ),
+                            SimpleNamespace(
+                                text="A scanned paragraph about water quality stayed clear.",
+                                x=72.0,
+                                y=200.0,
+                                width=400.0,
+                                height=14.0,
+                                font_size=12.0,
+                                font_name="OCR",
+                                confidence=0.98,
+                            ),
+                        ],
+                        blocks=[],
+                    )
+                ]
+            )
+        )
+        self.assertEqual(p2e.fill_sparse_pages(Path("unused.pdf"), [page], parser=parser), 1)
+        text = "\n".join(line.text for line in page.lines)
+        self.assertNotIn("IBTSOT", text)
+        self.assertNotIn("DODD", text)
+        self.assertIn("water quality", text)
+
+    def test_a_lowercase_ocr_line_joins_the_sentence(self):
+        body = 12.8
+        page = p2e.Page(
+            1,
+            500,
+            720,
+            [
+                _line(72, 430, 120, "Our highest priority is to satisfy the customer through early and", size=body),
+                _line(72, 400, 140, "continuous delivery of valuable software.", size=19.3),
+            ],
+            [],
+            ocr=True,
+        )
+        p2e.refine_ocr_lines([page], body)
+        blocks = p2e.build_blocks(page, body, body * 1.9, 0, {})
+        text = " ".join(block.text for block in blocks)
+        self.assertIn("early and continuous delivery of valuable software.", text)
+        self.assertFalse(any(block.kind == "h2" for block in blocks))
+
 
 if __name__ == "__main__":
     unittest.main()
