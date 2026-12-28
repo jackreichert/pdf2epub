@@ -19,6 +19,7 @@ from pdf2epub_lib.prepare import (
     dominant_color,
     heading_cutoff,
     mark_posters,
+    release_monospaced_body,
     strip_furniture,
     strip_phrases,
 )
@@ -176,6 +177,7 @@ def convert(
     ocr_pages = fill_sparse_pages(pdf_path, pages, all_pages=True) if ocr else 0
     _require_text(pdf_path, pages, ocr=ocr)
     body = detect_body_size(pages)
+    release_monospaced_body(pages)
     cutoff = heading_cutoff(pages, body)
     strip_phrases(pages, strip or [])
     strip_furniture(pages, body)
