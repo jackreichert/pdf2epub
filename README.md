@@ -7,6 +7,7 @@ The script reads the PDF's text layer and rebuilds a reflowable book:
 - chapters, from the PDF's bookmarks when it has them, otherwise from heading size
 - paragraphs, including words that were hyphenated across line breaks
 - italics, bold, and small caps
+- code listings set in a monospace font, kept as separate lines, and a type name in that face kept inline inside a paragraph
 - pictures where they appear, including illustrated drop caps
 - running headers and page numbers removed
 

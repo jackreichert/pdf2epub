@@ -72,6 +72,10 @@ class TextTests(unittest.TestCase):
         self.assertTrue(bold.smallcaps)
         roman = p2e.style_from_font_name("PSFournierStdGrand-Light")
         self.assertFalse(roman.italic)
+        self.assertFalse(roman.mono)
+        mono = p2e.style_from_font_name("DejaVuSansMono-Bold")
+        self.assertTrue(mono.mono)
+        self.assertTrue(mono.bold)
 
     def test_two_columns_read_left_then_right(self):
         lines = []
@@ -81,6 +85,101 @@ class TextTests(unittest.TestCase):
         ordered = p2e.order_items(lines, page_width=500)
         texts = [line.text for line in ordered]
         self.assertLess(texts.index("L380"), texts.index("R100"))
+
+    def test_a_margin_label_is_not_a_second_column(self):
+        lines = [
+            _line(56, 77, 72, "Perl", size=10),
+            _line(84, 200, 84, "Without bind parameters:", size=10),
+            _mono_line(84, 111, "my $id;", size=10),
+            _mono_line(84, 130, "prepare($sql);", size=10),
+            _line(56, 75, 328, "PHP", size=10),
+            _line(84, 220, 340, "Using MySQL:", size=10),
+            _mono_line(84, 366, "$mysqli->query($sql);", size=10),
+        ]
+        ordered = [line.text for line in p2e.order_items(lines, page_width=425)]
+        self.assertLess(ordered.index("Perl"), ordered.index("my $id;"))
+        self.assertLess(ordered.index("prepare($sql);"), ordered.index("PHP"))
+        self.assertLess(ordered.index("PHP"), ordered.index("$mysqli->query($sql);"))
+
+    def test_a_long_code_line_stays_above_the_next_label(self):
+        long_row = "select first_name, last_name from employees where subsidiary_id = 20"
+        lines = [
+            _line(42, 56, 72, "C#", size=10),
+            _line(60, 174, 88, "Without bind parameters:", size=10),
+            _mono_line(70, 110, "int subsidiary_id;", size=9.7),
+            _mono_line(70, 122, "SqlCommand cmd =", size=9.7),
+            _mono_line(70, 140, long_row, size=9.7, space=6),
+            _line(42, 68, 200, "Java", size=10),
+            _line(60, 174, 220, "Without bind parameters:", size=10),
+            _mono_line(70, 250, "int subsidiary_id;", size=9.7),
+        ]
+        ordered = [line.text for line in p2e.order_items(lines, page_width=425)]
+        self.assertLess(ordered.index(long_row), ordered.index("Java"))
+        self.assertLess(ordered.index("SqlCommand cmd ="), ordered.index(long_row))
+
+    def test_a_short_outdented_wrap_stays_inside_the_paragraph(self):
+        lines = []
+        for y in range(80, 160, 16):
+            lines.append(_line(60, 400, y, f"Opening line {y}.", size=10))
+        lines.append(_line(72, 400, 180, "Because the class is housed in a module in", size=10))
+        lines.append(_line(60, 170, 194, "the infrastructure layer.", size=10))
+        lines.append(_line(72, 400, 220, "The next paragraph starts here and", size=10))
+        lines.append(_line(60, 400, 234, "continues across the full measure.", size=10))
+        lines.append(_line(60, 140, 280, "short code;", size=9))
+        ordered = p2e.order_items(lines, page_width=460)
+        texts = [line.text for line in ordered]
+        self.assertLess(texts.index("Because the class is housed in a module in"), texts.index("the infrastructure layer."))
+        self.assertLess(texts.index("the infrastructure layer."), texts.index("The next paragraph starts here and"))
+        groups = [" ".join(line.text for line in group) for group in p2e.group_lines(ordered, 60, 10)]
+        self.assertTrue(any("module in the infrastructure layer." in group for group in groups))
+
+    def test_a_running_head_does_not_block_the_next_page(self):
+        style = p2e.Style()
+
+        def block(kind, text, page):
+            return p2e.Block(kind, [(style, text)], 10, page, 80, 92, 60)
+
+        pages = [p2e.Page(1, 460, 650, [], []), p2e.Page(2, 460, 650, [], [])]
+        page_blocks = {
+            1: [block("p", "to translate the Published", 1)],
+            2: [
+                p2e.Block("note", [(style, "FACTORY ON SERVICE")], 7, 2, 30, 40, 60),
+                block("p", "Language integration continues here.", 2),
+            ],
+        }
+        p2e.merge_across_pages(pages, page_blocks, set())
+        self.assertIn("Published Language", page_blocks[1][0].text)
+        self.assertEqual(page_blocks[2][0].kind, "note")
+        self.assertEqual(len(page_blocks[2]), 1)
+
+    def test_contents_entries_stay_separate_paragraphs(self):
+        lines = [
+            _line(80, 320, 53, "11.4 Code pollution 266", size=11),
+            _line(80, 340, 69, "11.5 Mocking concrete classes 268", size=11),
+            _line(80, 300, 85, "11.6 Working with time 271", size=11),
+            _line(90, 280, 101, "Time as an ambient context 271", size=10),
+            _line(90, 200, 113, "dependency 272", size=10),
+        ]
+        groups = p2e.group_lines(lines, 80, 10)
+        texts = [" ".join(line.text for line in group) for group in groups]
+        self.assertEqual(texts[0], "11.4 Code pollution 266")
+        self.assertEqual(texts[1], "11.5 Mocking concrete classes 268")
+        self.assertEqual(texts[2], "11.6 Working with time 271")
+        self.assertEqual(texts[3], "Time as an ambient context 271 dependency 272")
+        style = p2e.Style()
+        blocks = [
+            p2e.Block("p", [(style, text)], 11, 1, y, y + 11, 80)
+            for text, y in (
+                ("11.4 Code pollution 266", 53),
+                ("11.5 Mocking concrete classes 268", 69),
+                ("Time as an ambient context 271", 101),
+                ("dependency 272", 113),
+            )
+        ]
+        joined = [block.text for block in p2e.join_broken_sentences(blocks)]
+        self.assertEqual(joined[0], "11.4 Code pollution 266")
+        self.assertEqual(joined[1], "11.5 Mocking concrete classes 268")
+        self.assertEqual(joined[2], "Time as an ambient context 271 dependency 272")
 
     def test_a_full_width_lead_stays_above_the_columns(self):
         lines = []
@@ -407,7 +506,14 @@ class TextTests(unittest.TestCase):
         ordered = p2e.order_items([item, body, marker], page_width=612)
         self.assertEqual([line.text for line in ordered], ["1. Get more customers.", "After the list."])
 
-    def test_a_column_gutter_is_not_one_line(self):
+    def test_a_word_beside_the_line_joins_it(self):
+        word = _line(60, 80, 94, "The", size=10)
+        rest = _line(85, 400, 94, "service provides one method.", size=10)
+        ordered = p2e.order_items([rest, word], page_width=462)
+        self.assertEqual(len(ordered), 1)
+        self.assertEqual(ordered[0].text, "The service provides one method.")
+
+    def test_a_wide_page_gutter_is_not_one_line(self):
         left = _line(53, 536, 138, "are almost ruined, the rain falls in, and", size=27)
         right = _line(561, 1048, 134, "religion and its popularity was resuming", size=32)
         ordered = p2e.order_items([left, right], page_width=1116)
@@ -1114,6 +1220,364 @@ class EdgeTests(unittest.TestCase):
         self.assertTrue(cover.poster)
         self.assertTrue(blank.poster)
 
+    def test_a_missing_code_space_is_restored(self):
+        # The PDF draws "CustomerId =" and "of int" with a one-cell gap and no space glyph.
+        name = [
+            ("d", 79.1, 83.8, 397.0, 404.0),
+            ("=", 88.4, 93.1, 397.0, 404.0),
+        ]
+        of_int = [
+            ("o", 83.8, 88.4, 407.8, 415.0),
+            ("f", 88.4, 93.1, 407.8, 415.0),
+            ("i", 97.8, 102.4, 407.8, 415.0),
+            ("n", 102.4, 107.1, 407.8, 415.0),
+            ("t", 107.1, 111.8, 407.8, 415.0),
+        ]
+        self.assertEqual("".join(item[0] for item in p2e._insert_omitted_spaces(name, 4.67, 7.76)), "d =")
+        self.assertEqual("".join(item[0] for item in p2e._insert_omitted_spaces(of_int, 4.67, 7.76)), "of int")
+        aligned = [("a", 0.0, 4.6, 1.0, 2.0), ("b", 13.8, 18.4, 1.0, 2.0)]
+        self.assertEqual("".join(item[0] for item in p2e._insert_omitted_spaces(aligned, 4.67, 7.76)), "a  b")
+        tracked = [(ch, index * 14.0, index * 14.0 + 8, 10.0, 20.0) for index, ch in enumerate("TITLE")]
+        self.assertEqual("".join(item[0] for item in p2e._insert_omitted_spaces(tracked, 5, 20)), "TITLE")
+        # A body font omitted the space. A zero-width ligature piece is not a space.
+        missing = [("s", 261.3, 266.4, 243.0, 252.0), ("o", 269.8, 275.3, 243.0, 252.0)]
+        self.assertEqual("".join(item[0] for item in p2e._insert_omitted_spaces(missing, 3.10, 9.7)), "s o")
+        ligature = [
+            ("f", 261.1, 266.9, 10.0, 18.0),
+            ("l", 261.1, 261.1, 10.0, 18.0),
+            ("u", 267.0, 272.7, 10.0, 18.0),
+        ]
+        self.assertEqual("".join(item[0] for item in p2e._insert_omitted_spaces(ligature, 2.77, 10)), "flu")
+
+    def test_mono_keyword_stays_on_the_code_line(self):
+        bold = p2e.Style(bold=True, mono=True)
+        regular = p2e.Style(mono=True)
+        spans = [
+            p2e.Span("type", 7.8, bold, 0, 13.7, 32.4, 400, spacewidth=4.67),
+            p2e.Span("CustomerId=", 7.8, regular, 0, 37.0, 93.1, 400, spacewidth=4.67),
+            p2e.Span("ofint", 7.8, bold, 0, 97.8, 120.0, 400.2, spacewidth=4.67),
+        ]
+        grouped = p2e.group_spans(spans)
+        self.assertEqual(len(grouped), 1)
+        self.assertIn("type", p2e.Line(grouped[0]).text)
+        self.assertIn("CustomerId=", p2e.Line(grouped[0]).text)
+
+    def test_a_code_listing_stays_preformatted(self):
+        prose = _line(40, 360, 40, "Here is an example of a function.", size=11)
+        first = _mono_line(40, 80, "type CustomerId = CustomerId of int")
+        second = _mono_line(49.6, 92, "| CustomerId of int")
+        page = p2e.Page(1, 400, 500, [prose, first, second], [])
+        blocks = p2e.build_blocks(page, 11, 20, 0, {})
+        code = [block for block in blocks if block.kind == "pre"]
+        self.assertEqual(len(code), 1)
+        self.assertIn("type CustomerId = CustomerId of int", code[0].text)
+        self.assertIn("\n  | CustomerId of int", code[0].text)
+        self.assertIn("<pre><code>", p2e.block_html(code[0]))
+        self.assertNotIn("<code><code>", p2e.block_html(code[0]))
+        self.assertTrue(any(block.kind == "p" and "example" in block.text for block in blocks))
+
+    def test_a_sentence_with_type_names_stays_a_paragraph(self):
+        # Courier names are most of the letters. The line is still a sentence,
+        # so the wrapped word joins and the names stay inline.
+        prose = _spans_line(
+            [
+                (p2e.Style(), "Call "),
+                (p2e.Style(mono=True), "BusinessPriorityTotals"),
+                (p2e.Style(), " attri-"),
+            ],
+            y0=80,
+            size=10,
+        )
+        wrap = _line(72, 360, 94, "bute is derived from the sum.", size=10)
+        listing = _mono_line(72, 120, "for (Item item : items) {", size=10)
+        mostly = _spans_line(
+            [
+                (p2e.Style(mono=True), "hashCode(),"),
+                (p2e.Style(), " and"),
+            ],
+            y0=160,
+            size=10,
+        )
+        self.assertFalse(prose.mono)
+        self.assertTrue(listing.mono)
+        self.assertTrue(mostly.mono)
+        page = p2e.Page(1, 450, 650, [prose, wrap, listing, mostly], [])
+        blocks = p2e.build_blocks(page, 10, 18, 0, {})
+        paragraphs = [block for block in blocks if block.kind == "p"]
+        listings = [block for block in blocks if block.kind == "pre"]
+        self.assertEqual(len(paragraphs), 1)
+        self.assertIn("attribute is derived", paragraphs[0].text)
+        self.assertNotIn("attri-", paragraphs[0].text)
+        html = p2e.block_html(paragraphs[0])
+        self.assertIn("<code>BusinessPriorityTotals</code>", html)
+        self.assertNotIn("<pre>", html)
+        self.assertEqual(len(listings), 2)
+        self.assertIn("for (Item item : items) {", listings[0].text)
+        self.assertNotIn("<code><code>", p2e.block_html(listings[0]))
+
+    def test_a_courier_book_is_prose_and_hyphens_join(self):
+        rows = [
+            "The lore of the field is accumulating and there have been several",
+            "conferences and sessions and some books and pa-",
+            "pers. But it is not yet in shape for any systematic text-",
+            "book treatment for the working programmer today at all.",
+        ]
+        pages = []
+        for number in range(1, 4):
+            y = 72.0
+            lines = []
+            for row in rows:
+                lines.append(_mono_line(40, y, row, size=10, space=5))
+                y += 14
+            pages.append(p2e.Page(number, 420, 640, lines, []))
+        self.assertTrue(p2e.release_monospaced_body(pages))
+        self.assertFalse(pages[0].lines[0].mono)
+        blocks = p2e.build_blocks(pages[0], 10, 18, 0, {})
+        prose = " ".join(block.text for block in blocks if block.kind == "p")
+        self.assertIn("papers.", prose)
+        self.assertIn("textbook", prose)
+        self.assertNotIn("pa-", prose)
+        self.assertFalse(any(block.kind == "pre" for block in blocks))
+        body = [
+            _line(40, 400, 80 + index * 14, "This sentence is body text that stays proportional here.", size=10)
+            for index in range(6)
+        ]
+        listing = _mono_line(40, 180, "return find(new Long(id));", size=10)
+        mixed = p2e.Page(1, 420, 640, body + [listing], [])
+        self.assertFalse(p2e.release_monospaced_body([mixed]))
+        self.assertTrue(listing.mono)
+
+    def test_a_cover_byline_is_the_author_not_the_subtitle(self):
+        title = _line(40, 300, 40, "BIG TITLE", size=28)
+        first = _line(40, 320, 90, "Tackle Software Complexity with", size=16)
+        second = _line(40, 300, 112, "Domain-Driven Design and F#", size=16)
+        author = _line(40, 200, 180, "Scott Wlaschin", size=18)
+        page = p2e.Page(1, 612, 792, [title, author, second, first], [])
+        self.assertEqual(
+            p2e.infer_book_title([page], ""),
+            "Big Title: Tackle Software Complexity with Domain-Driven Design and F#",
+        )
+        self.assertEqual(p2e.infer_cover_author([page]), "Scott Wlaschin")
+        self.assertEqual(p2e.infer_cover_author([p2e.Page(1, 612, 792, [title, first], [])]), "")
+        book = _line(40, 460, 74, "Refactoring: Improving the Design of Existing Code", size=12)
+        credit = _line(40, 460, 88, "by Martin Fowler, Kent Beck (Contributor), William", size=9.8)
+        wrapped = _line(40, 300, 99, "Opdyke, don Roberts", size=9.8)
+        cover = p2e.Page(1, 612, 792, [book, credit, wrapped], [])
+        self.assertEqual(
+            p2e.infer_cover_author([cover]),
+            "Martin Fowler, Kent Beck, William Opdyke, don Roberts",
+        )
+        self.assertEqual(
+            p2e.infer_book_title([cover], "Refactoring.doc"),
+            "Refactoring: Improving the Design of Existing Code",
+        )
+        blank = p2e.Page(1, 500, 700, [], [])
+        half = p2e.Page(2, 500, 700, [_line(40, 240, 80, "Clean Code", size=24)], [])
+        later = p2e.Page(
+            4,
+            500,
+            700,
+            [
+                _line(40, 320, 80, "Clean Code", size=36),
+                _line(40, 320, 130, "A Handbook of Agile", size=22),
+                _line(40, 320, 156, "Software Craftsmanship", size=22),
+                _line(40, 240, 220, "Robert C. Martin", size=12),
+            ],
+            [],
+        )
+        self.assertEqual(
+            p2e.infer_book_title([blank, half, later], ""),
+            "Clean Code: A Handbook of Agile Software Craftsmanship",
+        )
+        self.assertEqual(p2e.infer_cover_author([blank, half, later]), "Robert C. Martin")
+        stacked = p2e.Page(
+            2,
+            500,
+            800,
+            [
+                _line(40, 400, 80, "Java Concurrency", size=48),
+                _line(40, 300, 140, "In Practice", size=48),
+                _line(40, 200, 220, "Brian Göetz", size=11),
+                _line(40, 200, 234, "Tim Peierls", size=11),
+                _line(40, 280, 500, "Addison-Wesley Professional", size=11),
+            ],
+            [],
+        )
+        self.assertEqual(p2e.infer_cover_author([blank, stacked]), "Brian Göetz, Tim Peierls")
+        pair = p2e.Page(
+            2,
+            500,
+            700,
+            [
+                _line(40, 300, 70, "Growing Object-Oriented Software, Guided by Tests", size=28),
+                _line(40, 320, 140, "Steve Freeman and Nat Pryce", size=16),
+            ],
+            [],
+        )
+        self.assertEqual(p2e.infer_cover_author([blank, pair]), "Steve Freeman and Nat Pryce")
+        stacked_title = p2e.Page(
+            6,
+            500,
+            700,
+            [
+                _line(40, 240, 70, "Growing", size=28),
+                _line(40, 280, 100, "Object-Oriented", size=28),
+                _line(40, 200, 130, "Software,", size=28),
+                _line(40, 180, 160, "Guided", size=28),
+                _line(40, 180, 190, "by Tests", size=28),
+                _line(40, 320, 250, "Steve Freeman and Nat Pryce", size=16),
+            ],
+            [],
+        )
+        self.assertEqual(
+            p2e.infer_book_title([blank, stacked_title], "0321699750.pdf"),
+            "Growing Object-Oriented Software, Guided by Tests",
+        )
+        self.assertEqual(p2e.infer_cover_author([blank, stacked_title]), "Steve Freeman and Nat Pryce")
+        release = p2e.Page(
+            3,
+            500,
+            700,
+            [
+                _line(40, 200, 148, "Release It!", size=21),
+                _line(40, 360, 174, "Design and Deploy Production-Ready Software", size=14),
+                _line(40, 220, 236, "Michael T. Nygard", size=12),
+            ],
+            [],
+        )
+        self.assertEqual(
+            p2e.infer_book_title([blank, release], ""),
+            "Release It!: Design and Deploy Production-Ready Software",
+        )
+        self.assertEqual(p2e.infer_cover_author([blank, release]), "Michael T. Nygard")
+        patterns = p2e.Page(
+            6,
+            500,
+            700,
+            [
+                _line(40, 320, 132, "xUnit Test Patterns", size=35),
+                _line(40, 280, 190, "Refactoring Test Code", size=22),
+                _line(40, 220, 284, "Gerard Meszaros", size=18),
+            ],
+            [],
+        )
+        self.assertEqual(
+            p2e.infer_book_title([blank, patterns], ""),
+            "xUnit Test Patterns: Refactoring Test Code",
+        )
+        self.assertEqual(p2e.infer_cover_author([blank, patterns]), "Gerard Meszaros")
+        grokking = p2e.Page(
+            3,
+            500,
+            700,
+            [
+                _line(40, 180, 166, "grokking", size=24),
+                _line(40, 280, 202, "Simplicity", size=36),
+                _line(40, 360, 262, "taming complex software with", size=16),
+                _line(40, 280, 282, "functional thinking", size=16),
+                _line(40, 200, 350, "Eric Normand", size=14),
+                _line(40, 220, 373, "Foreword by Guy Steele and Jessica Kerr", size=12),
+            ],
+            [],
+        )
+        self.assertEqual(
+            p2e.infer_book_title([blank, grokking], ""),
+            "Grokking Simplicity: Taming Complex Software With Functional Thinking",
+        )
+        self.assertEqual(p2e.infer_cover_author([blank, grokking]), "Eric Normand")
+        chapter = p2e.Page(2, 500, 700, [_line(40, 420, 80, "Chapter One. Crunching Knowledge", size=21)], [])
+        self.assertEqual(p2e.infer_book_title([blank, chapter], ""), "Untitled")
+        # A body-sized title page still wins over a later preface, and a trial stamp is not the title.
+        flat = p2e.Page(
+            2,
+            595,
+            842,
+            [
+                _line(33, 320, 72, "Patterns of Enterprise Application Architecture", size=12),
+                _line(33, 360, 86, "By Martin Fowler, David Rice, Matthew Foemmel, Edward", size=12),
+                _line(33, 220, 100, "Hieatt, Robert Mee, Randy Stafford", size=12),
+                _line(33, 90, 128, "Publisher", size=12),
+            ],
+            [],
+        )
+        preface = p2e.Page(6, 595, 842, [_line(33, 120, 60, "Preface", size=24)], [])
+        self.assertEqual(
+            p2e.infer_book_title([blank, flat, preface], "Trial version"),
+            "Patterns of Enterprise Application Architecture",
+        )
+        self.assertEqual(
+            p2e.choose_author("Carlos", p2e.infer_cover_author([blank, flat, preface])),
+            "Martin Fowler, David Rice, Matthew Foemmel, Edward Hieatt, Robert Mee, Randy Stafford",
+        )
+        self.assertTrue(p2e.junk_metadata("nobody"))
+        self.assertTrue(p2e.junk_metadata("Trial version"))
+        self.assertEqual(p2e.choose_author("TheDark", "Brian Göetz, Tim Peierls"), "Brian Göetz, Tim Peierls")
+        self.assertEqual(p2e.choose_author("Kent Beck", "Someone Else"), "Kent Beck")
+        self.assertEqual(p2e.choose_author("Plato", ""), "Plato")
+
+    def test_a_chapter_running_head_is_removed(self):
+        pages = []
+        for number in range(1, 31):
+            lines = [_line(72, 500, 120, f"Body paragraph {number} stays on the page.", size=11)]
+            if number <= 3:
+                lines.insert(0, _line(72, 420, 28, f"Chapter 5. Domain Modeling with Types • {80 + number}", size=9))
+                lines.append(_line(300, 330, 740, f"• {number}", size=9))
+            pages.append(p2e.Page(number, 612, 792, lines, []))
+        p2e.strip_furniture(pages, 11)
+        kept = [line.text for page in pages for line in page.lines]
+        self.assertEqual(kept, [f"Body paragraph {number} stays on the page." for number in range(1, 31)])
+
+        raised = []
+        for number in range(1, 5):
+            head = _line(40, 280, -21, f"Modeling Simple Values • {80 + number}", size=8)
+            body = _line(40, 360, 80, f"Body {number} stays.", size=11)
+            raised.append(p2e.Page(number, 400, 560, [head, body], []))
+        p2e.strip_furniture(raised, 11)
+        self.assertEqual([line.text for page in raised for line in page.lines], [f"Body {number} stays." for number in range(1, 5)])
+
+    def test_a_short_running_head_without_a_page_number_is_removed(self):
+        # Four repeats in fifty pages is under the 12% rule. The head has no digit.
+        pages = []
+        for number in range(1, 51):
+            lines = [
+                _line(72, 200, 160, "Important", size=10),
+                _line(72, 280, 380, "Response time [sec]", size=10),
+                _line(72, 480, 220, f"Body paragraph {number} stays.", size=10),
+            ]
+            if number <= 4:
+                lines.insert(0, _line(72, 280, 36, "Appendix A: Execution Plans", size=10))
+                lines.append(_mono_line(40, 40, "int keep;", size=8))
+            if number in (5, 6):
+                lines.insert(0, _line(72, 220, 36, "Only Twice", size=10))
+            pages.append(p2e.Page(number, 425, 652, lines, []))
+        p2e.strip_furniture(pages, 10)
+        kept = [line.text for page in pages for line in page.lines]
+        self.assertNotIn("Appendix A: Execution Plans", kept)
+        self.assertEqual(kept.count("Only Twice"), 2)
+        self.assertEqual(kept.count("Important"), 50)
+        self.assertEqual(kept.count("Response time [sec]"), 50)
+        self.assertEqual(kept.count("int keep;"), 4)
+        self.assertEqual(kept.count("Body paragraph 1 stays."), 1)
+
+    def test_a_large_page_number_in_the_margin_is_removed(self):
+        pages = []
+        for number in range(1, 8):
+            lines = [
+                _line(72, 400, 120, f"Body paragraph {number} stays.", size=10),
+                _line(300, 324, 744, str(number), size=12),
+            ]
+            if number == 1:
+                lines.append(_line(72, 110, 40, "4", size=28))
+            pages.append(p2e.Page(number, 612, 792, lines, []))
+        p2e.strip_furniture(pages, 10)
+        kept = [line.text for page in pages for line in page.lines]
+        self.assertEqual(kept.count("4"), 1)
+        self.assertFalse(any(text.isdigit() and text != "4" for text in kept))
+        self.assertEqual(
+            [text for text in kept if text != "4"],
+            [f"Body paragraph {number} stays." for number in range(1, 8)],
+        )
+
     def test_blocks_classify_images_drop_caps_and_roles(self):
         ornament = _line(40, 80, 40, "*")
         ornament.spans[0].ornament = True
@@ -1353,6 +1817,8 @@ class EdgeTests(unittest.TestCase):
         self.assertTrue(p2e.junk_metadata("draft.docx"))
         self.assertTrue(p2e.junk_metadata("Untitled"))
         self.assertTrue(p2e.junk_metadata("Microsoft Word - notes"))
+        self.assertTrue(p2e.junk_metadata("Administrator"))
+        self.assertFalse(p2e.junk_metadata("Martin Fowler"))
         self.assertEqual(p2e.as_int_color(3), 3)
         self.assertEqual(p2e.as_int_color((1.0, 0.0, 0.0)), 255 << 16)
         self.assertEqual(p2e.as_int_color((10, 20, 30)), (10 << 16) + (20 << 8) + 30)
@@ -1408,6 +1874,28 @@ class EdgeTests(unittest.TestCase):
         self.assertFalse(p2e.resolve_style("Unknown", [], []).italic)
         self.assertFalse(p2e._vertical_direction({"dir": "nope"}))
         self.assertEqual(p2e._space_vertical([("A", 0, 0, 0, 0)]), [("A", 0, 0, 0, 0)])
+        # A rotated "m" is taller than its neighbors. The boxes still touch.
+        time_chars = [
+            ("t", 124.8, 133.0, 491.99, 494.27),
+            ("i", 124.8, 133.0, 489.24, 491.06),
+            ("m", 124.8, 133.0, 481.96, 488.78),
+            ("e", 124.8, 133.0, 476.25, 480.80),
+        ]
+        self.assertEqual("".join(item[0] for item in p2e._space_vertical(time_chars, 2.28)), "time")
+        stacked = [
+            ("A", 10, 18, 100, 108),
+            ("B", 10, 18, 91, 99),
+            ("C", 10, 18, 70, 78),
+        ]
+        self.assertEqual("".join(item[0] for item in p2e._space_vertical(stacked, 3)), "AB C")
+        style = p2e.Style()
+        label = p2e.Span("Execution time [sec]", 8.2, style, 0, 124.8, 133.0, 320.8, vertical=True)
+        tick = p2e.Span("0.06", 8.2, style, 0, 136.0, 152.7, 320.0)
+        grouped = p2e.group_spans([label, tick])
+        self.assertEqual(
+            ["".join(span.text for span in group) for group in grouped],
+            ["Execution time [sec]", "0.06"],
+        )
         self.assertEqual(p2e._char_baseline((65, 0), 10, 12), 10 + 12 * 0.8)
 
         trace = _TracePage(
@@ -1598,6 +2086,46 @@ def _block(kind, text, size=12, page=1, y0=0, y1=None, x=40, **kwargs):
     style = kwargs.pop("style", p2e.Style())
     pieces = [(style, text)] if text else []
     return p2e.Block(kind, pieces, size, page, y0, y1, x, **kwargs)
+
+
+def _mono_line(x0, y0, text, size=8, space=4.8):
+    chars = []
+    x = x0
+    for ch in text:
+        chars.append((ch, x, x + space * 0.9, y0))
+        x += space
+    span = p2e.Span(
+        text=text,
+        size=size,
+        style=p2e.Style(mono=True),
+        color=0,
+        x0=x0,
+        x1=x,
+        origin_y=y0 + size * 0.8,
+        chars=chars,
+        spacewidth=space,
+    )
+    return p2e.Line([span])
+
+
+def _spans_line(parts, y0, size=10, x0=72):
+    spans = []
+    x = x0
+    for style, text in parts:
+        width = max(len(text), 1) * size * 0.45
+        spans.append(
+            p2e.Span(
+                text=text,
+                size=size,
+                style=style,
+                color=0,
+                x0=x,
+                x1=x + width,
+                origin_y=y0 + size,
+            )
+        )
+        x += width
+    return p2e.Line(spans)
 
 
 def _line(x0, x1, y0, text, size=11):

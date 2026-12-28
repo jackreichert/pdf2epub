@@ -13,7 +13,7 @@ def page_has_h1(blocks: list[Block], h1_cut: float) -> bool:
 
 
 def chapter_body_chars(blocks: list[Block]) -> int:
-    return sum(len(block.text) for block in blocks if block.kind in {"p", "pull", "note"})
+    return sum(len(block.text) for block in blocks if block.kind in {"p", "pull", "note", "pre"})
 
 
 def _outline_adds_a_qualifier(outline: str, visual: str) -> bool:
@@ -256,29 +256,271 @@ def chapter_visible(chapter: Chapter) -> bool:
     return any(block.kind != "scene" and (block.text.strip() or block.image_href or block.poster) for block in chapter.blocks)
 
 
+def _cover_text(line) -> str:
+    return smart_case(re.sub(r"\s+", " ", line.text).strip())
+
+
+def _front_lines(page: Page) -> list:
+    return [line for line in page.lines if len(line.text.strip()) >= 3 and not line.ornament]
+
+
+def _is_chapter_opener(lines) -> bool:
+    """The first chapter heading is not the book's title."""
+    head = max(lines, key=lambda line: line.size)
+    return bool(re.match(r"(chapter|part)\s+\w+", head.text.strip(), re.I))
+
+
+def _is_front_label(lines) -> bool:
+    """A preface or introduction page is not the title page."""
+    head = max(lines, key=lambda line: line.size)
+    return bool(
+        re.fullmatch(
+            r"(preface|foreword|introduction|acknowledgements?|acknowledgments?)",
+            head.text.strip(),
+            re.I,
+        )
+    )
+
+
+def _is_contents_page(lines) -> bool:
+    """A contents page is not the title page, even when its heading is large."""
+    if any(re.fullmatch(r"contents", line.text.strip(), re.I) and line.size >= 14 for line in lines):
+        return True
+    leaders = sum(1 for line in lines if re.search(r"\.{3,}\s*\d{1,4}\s*$", line.text))
+    return leaders >= 5
+
+
+def _reading_order(pages: list[Page]) -> list:
+    """Lines from the title page.
+
+    The first page is often a picture. The title then sits on a later page,
+    larger than the half-title. Stop at the contents page.
+    """
+    best: list = []
+    best_size = 0.0
+    for page in pages[:8]:
+        lines = _front_lines(page)
+        if not lines:
+            continue
+        if _is_contents_page(lines) or _is_chapter_opener(lines) or _is_front_label(lines):
+            break
+        size = max(line.size for line in lines)
+        # A later page of body text is not a title. The first page can be small.
+        if page is not pages[0] and size < 18:
+            continue
+        if size > best_size + 0.6:
+            best = lines
+            best_size = size
+    if not best:
+        # A Word export can set the title at body size. Use it when a "By ..."
+        # credit sits under that line, and stop before the preface.
+        for page in pages[:4]:
+            lines = _front_lines(page)
+            if not lines or _is_contents_page(lines) or _is_chapter_opener(lines) or _is_front_label(lines):
+                continue
+            ordered = sorted(lines, key=lambda line: (line.y0, line.x0))
+            if len(ordered) <= 24 and any(
+                re.match(r"by\s+[A-Za-z]", _cover_text(line), re.I) for line in ordered[:4]
+            ):
+                return ordered
+        return []
+    best.sort(key=lambda line: (line.y0, line.x0))
+    return best
+
+
+def _looks_like_byline(text: str) -> bool:
+    """A cover credit such as 'Scott Wlaschin' or 'Steve Freeman and Nat Pryce'.
+
+    Three bare words are a subtitle ("Refactoring Test Code"), not a person.
+    A third word is a name only when it is an initial ("Robert C. Martin").
+    "and" joins two short names, not a phrase ("Design and Deploy ... Software").
+    """
+    words = re.findall(r"[^\W\d_]+(?:[.'’-][^\W\d_]+)*", text)
+    if not words:
+        return False
+    fillers = {"a", "an", "the", "of", "with", "for", "to", "in", "on", "from", "by"}
+    if any(word.casefold() in fillers for word in words):
+        return False
+
+    if any(word.casefold() == "and" for word in words):
+        sides: list[list[str]] = [[]]
+        for word in words:
+            if word.casefold() == "and":
+                sides.append([])
+            else:
+                sides[-1].append(word)
+        if len(sides) != 2 or not all(1 <= len(side) <= 2 for side in sides):
+            return False
+        return all(token[:1].isupper() for side in sides for token in side)
+    if len(words) == 2:
+        return all(word[:1].isupper() for word in words)
+    if not 3 <= len(words) <= 4:
+        return False
+    if not all(word[:1].isupper() for word in words):
+        return False
+    return any(re.fullmatch(r"[A-Za-z]", word) for word in words)
+
+
+def _cover_parts(pages: list[Page]) -> tuple[str, str, str, bool]:
+    """Title, subtitle, byline, and whether the title used more than one line."""
+    ordered = _reading_order(pages)
+    if not ordered:
+        return "", "", "", False
+    # A long "By First Last, ..." credit is the author even at title size.
+    # "by Tests" is the last line of a stacked title, not that credit.
+    by_at = next(
+        (
+            index
+            for index, line in enumerate(ordered)
+            if re.match(r"by\s+\S", _cover_text(line), re.I) and len(_cover_text(line).split()) >= 4
+        ),
+        None,
+    )
+    title_pool = ordered[:by_at] if by_at else ordered
+    if not title_pool:
+        title_pool = ordered
+    title_size = max(line.size for line in title_pool)
+    title_lines = [line for line in title_pool if abs(line.size - title_size) <= 0.6]
+    # "grokking" can sit above the larger word "Simplicity". Keep that lead-in.
+    title_top = min(line.y0 for line in title_lines)
+    kickers = [
+        line
+        for line in title_pool
+        if line not in title_lines
+        and line.y1 <= title_top + 2
+        and title_top - line.y1 <= max(title_size * 1.2, 28)
+        and line.size >= title_size * 0.55
+    ]
+    # The same display line can be listed twice. Keep each wording once.
+    title_words: list[str] = []
+    for line in kickers:
+        text = _cover_text(line)
+        if text and text not in title_words and not _looks_like_byline(text):
+            title_words.append(text)
+    for line in title_lines:
+        text = _cover_text(line)
+        if text and text not in title_words:
+            title_words.append(text)
+    title = " ".join(title_words).strip()
+    title_bottom = max(line.y1 for line in title_lines)
+    author = ""
+    author_line = None
+    previous = None
+    floor = max(9.0, title_size * 0.2)
+    for line in ordered:
+        if line in title_lines or line.y0 < title_bottom - 2:
+            continue
+        text = _cover_text(line)
+        # A long same-size "By ..." credit is the author. "by Tests" stays in the title.
+        same_size_byline = bool(re.match(r"by\s+\S", text, re.I) and len(text.split()) >= 4)
+        if line.size < floor or (line.size >= title_size - 0.4 and not same_size_byline):
+            previous = line
+            continue
+        # The second line of a subtitle is the same size as the first. A byline
+        # is a smaller line, or the first line under the title.
+        wrapped_subtitle = (
+            previous is not None
+            and previous not in title_lines
+            and abs(line.size - previous.size) <= 0.6
+        )
+        if _looks_like_byline(text) and not wrapped_subtitle:
+            names = [text]
+            cursor = line
+            for follow in ordered[ordered.index(line) + 1:]:
+                if follow.y0 - cursor.y0 > max(cursor.size * 1.6, 8):
+                    break
+                if abs(follow.size - line.size) > 0.6:
+                    break
+                follow_text = _cover_text(follow)
+                if not _looks_like_byline(follow_text):
+                    break
+                names.append(follow_text)
+                cursor = follow
+                if len(names) >= 8:
+                    break
+            author = ", ".join(names)
+            author_line = line
+            break
+        if author_line is None and re.match(r"by\s+\S", text, re.I):
+            # "by Martin Fowler, Kent Beck..." can wrap onto the next line.
+            parts = [text]
+            cursor = line
+            for follow in ordered[ordered.index(line) + 1:]:
+                if follow.y0 - cursor.y0 > max(cursor.size * 1.6, 8):
+                    break
+                if abs(follow.size - line.size) > 0.6:
+                    break
+                parts.append(_cover_text(follow))
+                cursor = follow
+                if len(parts) >= 3:
+                    break
+            credit = re.sub(r"^\s*by\s+", "", " ".join(parts), flags=re.I)
+            credit = re.sub(r"\s*\([^)]*\)", "", credit)
+            credit = re.sub(r"\s+", " ", credit).strip(" ,")
+            if credit:
+                author = credit
+                author_line = line
+                break
+        previous = line
+    subtitle = ""
+    if author_line is not None:
+        between = [
+            line
+            for line in ordered
+            if line not in title_lines
+            and title_bottom - 2 <= line.y0 < author_line.y0
+            and line.size >= title_size * 0.4
+        ]
+        if between:
+            # A smaller series label under the subtitle is not part of it.
+            cap = max(line.size for line in between)
+            between = [line for line in between if line.size >= cap - 0.6]
+        subtitle = " ".join(_cover_text(line) for line in between).strip()
+    return title, subtitle, author, len(title_words) > 1
+
+
+def infer_cover_author(pages: list[Page]) -> str:
+    """The name under the title when the PDF metadata has no author."""
+    return _cover_parts(pages)[2]
+
+
+def choose_author(meta_author: str | None, cover_author: str | None) -> str:
+    """Prefer the cover when metadata is missing or a single placeholder token.
+
+    "Kent Beck" is a name. "TheDark" and "nobody" are not. A one-word metadata
+    value loses to a cover byline, and stays when the cover has no byline.
+    """
+    meta = (meta_author or "").strip()
+    cover = (cover_author or "").strip()
+    if junk_metadata(meta):
+        meta = ""
+    if cover and (not meta or " " not in meta):
+        return cover
+    return meta
+
+
 def infer_book_title(pages: list[Page], meta_title: str | None) -> str:
     if not junk_metadata(meta_title):
         return meta_title.strip()
-    first = pages[0] if pages else None
-    if first is None:
+    title, subtitle, author, multi_line = _cover_parts(pages)
+    if not title:
         return "Untitled"
-    ranked = sorted(
-        (line for line in first.lines if len(line.text.strip()) >= 3 and not line.ornament),
-        key=lambda line: line.size,
-        reverse=True,
-    )
+    if subtitle and len(subtitle.split()) <= 18:
+        return f"{title}: {subtitle}"[:180]
+    # A byline is already the author. Do not paste it onto the title.
+    if subtitle or multi_line or author:
+        return title
+    ranked = sorted(_reading_order(pages), key=lambda line: line.size, reverse=True)
     chosen: list[str] = []
     for line in ranked:
-        text = smart_case(re.sub(r"\s+", " ", line.text).strip())
+        text = _cover_text(line)
         if not text or text in chosen:
+            continue
+        if chosen and _looks_like_byline(text):
             continue
         chosen.append(text)
         if len(chosen) == 2:
             break
-    if not chosen:
-        return "Untitled"
-    if len(chosen) == 1:
-        return chosen[0]
-    if len(chosen[1].split()) <= 6:
+    if len(chosen) == 2 and len(chosen[1].split()) <= 6:
         return f"{chosen[0]}: {chosen[1]}"
-    return chosen[0]
+    return title

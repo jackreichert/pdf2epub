@@ -95,6 +95,9 @@ def junk_metadata(value: str | None) -> bool:
         return True
     if re.match(r"(untitled|microsoft word|string[_ ])", text, re.I):
         return True
+    # A viewer stamp, not the book. "Trial version" is written by a PDF trial export.
+    if re.fullmatch(r"trial( version)?|evaluation( copy| version)?", text, re.I):
+        return True
     # A Word default, not a person. "Administrator" shows up on converted .doc files.
     if re.fullmatch(r"(administrator|admin|user|guest|unknown|anonymous|nobody)", text, re.I):
         return True

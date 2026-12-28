@@ -9,7 +9,14 @@ from pathlib import Path
 import pymupdf as fitz
 
 from pdf2epub_lib.blocks import build_blocks
-from pdf2epub_lib.chapters import infer_book_title, outline_starts, page_has_h1, split_chapters
+from pdf2epub_lib.chapters import (
+    choose_author,
+    infer_book_title,
+    infer_cover_author,
+    outline_starts,
+    page_has_h1,
+    split_chapters,
+)
 from pdf2epub_lib.extract import extract_images, extract_lines, load_font_catalog
 from pdf2epub_lib.joins import join_broken_sentences, merge_across_pages
 from pdf2epub_lib.model import Page, Result
@@ -144,8 +151,8 @@ def _book_names(doc, pages, title, author) -> tuple[str, str]:
     meta = doc.metadata or {}
     book_title = title.strip() if title else infer_book_title(pages, meta.get("title"))
     book_author = author.strip() if author else ""
-    if not book_author and not junk_metadata(meta.get("author")):
-        book_author = meta["author"].strip()
+    if not book_author:
+        book_author = choose_author(meta.get("author"), infer_cover_author(pages))
     return book_title, book_author
 
 
