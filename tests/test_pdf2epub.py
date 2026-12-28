@@ -1737,6 +1737,10 @@ class EdgeTests(unittest.TestCase):
         self.assertTrue(p2e.outline_is_filename("Foo-Bar"))
         self.assertFalse(p2e.outline_is_filename("Real Title"))
         self.assertTrue(p2e.outline_is_filename("independent71newy_0889"))
+        self.assertTrue(p2e.outline_is_filename("Image 0001.tif"))
+        self.assertTrue(p2e.outline_is_filename("scan 12"))
+        self.assertFalse(p2e.outline_is_filename("The Psychology of Everyday Actions"))
+        self.assertFalse(p2e.outline_is_filename("Page 12"))
 
         class TocDoc:
             def __init__(self, toc, pages):
@@ -1754,6 +1758,34 @@ class EdgeTests(unittest.TestCase):
             TocDoc([[1, "independent71newy_0889", 1], [1, "independent71newy_0890", 2]], 5)
         )
         self.assertEqual(scans, {})
+        images = p2e.outline_starts(
+            TocDoc([[1, f"Image {number:04d}.tif", number] for number in range(1, 13)], 12)
+        )
+        self.assertEqual(images, {})
+        mixed = p2e.outline_starts(
+            TocDoc(
+                [
+                    [1, "Preface", 1],
+                    [1, "Image 0002.tif", 4],
+                    [1, "The Psychology of Everyday Actions", 8],
+                ],
+                20,
+            )
+        )
+        self.assertEqual(mixed[1], "Preface")
+        self.assertEqual(mixed[8], "The Psychology of Everyday Actions")
+        # Artboard names still mark chapters. Only a run of image files is ignored.
+        artboards = p2e.outline_starts(
+            TocDoc(
+                [
+                    [1, "The-Lost-Chapter-cover", 1],
+                    [1, "The Lost Chapter - Intro vF (1)", 2],
+                    [1, "The Lost Chapter BODY", 3],
+                ],
+                12,
+            )
+        )
+        self.assertEqual(set(artboards), {1, 2, 3})
         long = p2e.outline_starts(
             TocDoc(
                 [
@@ -2484,6 +2516,113 @@ class OcrTests(unittest.TestCase):
         self.assertIn("void backspace(Cursor cursor);", code)
         self.assertIn("void delete(Cursor cursor);", code)
 
+    def test_a_wrapped_display_title_is_one_heading(self):
+        page = p2e.Page(
+            1,
+            500,
+            720,
+            [
+                _line(72, 160, 150, "Chapter 6", size=25),
+                _line(72, 400, 200, "General Modules are", size=27),
+                _line(72, 160, 228, "Deeper", size=23),
+            ],
+            [],
+        )
+        blocks = p2e.build_blocks(page, 11.0, 20.0, 0, {})
+        headings = [block.text for block in blocks if block.kind == "h1"]
+        self.assertEqual(headings, ["Chapter 6", "General Modules are Deeper"])
+        # A printed face still stacks a long second line. Overlapping OCR
+        # statements, a point or two apart, stay separate.
+        stacked = p2e.Page(
+            1,
+            500,
+            720,
+            [
+                _line(72, 420, 200, "Grokking Simplicity", size=28),
+                _line(72, 480, 236, "Taming Complex Software With Functional Thinking", size=28),
+            ],
+            [],
+        )
+        stacked_heads = [block.text for block in p2e.build_blocks(stacked, 12.0, 22.0, 0, {}) if block.kind == "h1"]
+        self.assertEqual(stacked_heads, ["Grokking Simplicity Taming Complex Software With Functional Thinking"])
+        statements = p2e.Page(
+            1,
+            500,
+            720,
+            [
+                _line(72, 460, 286, "Individuals and interactions over processes and tools", size=28.4),
+                _line(72, 480, 310, "Working software over comprehensive documentation", size=30.0),
+            ],
+            [],
+        )
+        statement_heads = [block.text for block in p2e.build_blocks(statements, 12.8, 24.0, 0, {}) if block.kind == "h1"]
+        self.assertEqual(
+            statement_heads,
+            [
+                "Individuals and interactions over processes and tools",
+                "Working software over comprehensive documentation",
+            ],
+        )
+
+    def test_a_wrapped_chapter_title_stacks_across_heading_sizes(self):
+        body = 12.5
+        cutoff = body * 1.9
+        psychology = p2e.Page(
+            1,
+            500,
+            720,
+            [
+                _line(110, 400, 71, "THE PSYCHOLOGY", size=27.1),
+                _line(159, 360, 107, "OF EVERYDAY", size=23.4),
+                _line(215, 400, 136, "ACTIONS", size=28.9),
+            ],
+            [],
+        )
+        knowledge = p2e.Page(
+            5,
+            500,
+            720,
+            [
+                _line(138, 400, 72, "KNOWLEDGE IN", size=22.7),
+                _line(105, 420, 103, "THE HEAD AND IN", size=26.1),
+                _line(185, 400, 138, "THE WORLD", size=21.6),
+            ],
+            [],
+        )
+        design = p2e.Page(
+            2,
+            500,
+            720,
+            [
+                _line(283, 340, 88, "THE", size=18),
+                _line(236, 400, 116, "DESIGN", size=23.6),
+                _line(187, 420, 150, "CHALLENGE", size=22.7),
+            ],
+            [],
+        )
+        number = p2e.Page(3, 500, 720, [_line(225, 320, 46, "1211", size=31.8)], [])
+        year = p2e.Page(4, 500, 720, [_line(200, 360, 80, "1984", size=28)], [])
+        self.assertEqual(
+            [block.text for block in p2e.build_blocks(psychology, body, cutoff, 0, {}) if block.kind == "h1"],
+            ["THE PSYCHOLOGY OF EVERYDAY ACTIONS"],
+        )
+        self.assertEqual(
+            [block.text for block in p2e.build_blocks(knowledge, body, cutoff, 0, {}) if block.kind == "h1"],
+            ["KNOWLEDGE IN THE HEAD AND IN THE WORLD"],
+        )
+        self.assertEqual(
+            [block.text for block in p2e.build_blocks(design, body, cutoff, 0, {}) if block.kind == "h1"],
+            ["THE DESIGN CHALLENGE"],
+        )
+        self.assertEqual(
+            [block.kind for block in p2e.build_blocks(number, body, cutoff, 0, {})],
+            ["p"],
+        )
+        self.assertEqual(
+            [block.kind for block in p2e.build_blocks(year, body, cutoff, 0, {})],
+            ["h1"],
+        )
+
     def test_a_wrapped_ocr_sentence_is_not_a_heading(self):
         body = 12.8
         page = p2e.Page(
@@ -2562,6 +2701,66 @@ class OcrTests(unittest.TestCase):
         self.assertNotIn("IBTSOT", text)
         self.assertNotIn("DODD", text)
         self.assertIn("water quality", text)
+
+    def test_ocr_stacked_title_keeps_the_author_with_an_initial_a(self):
+        page = p2e.Page(
+            1,
+            500,
+            720,
+            [
+                _line(200, 280, 80, "THE", size=30.4),
+                _line(150, 360, 118, "DESIGN", size=41.1),
+                _line(90, 400, 164, "OF EVERYDAY", size=36.7),
+                _line(160, 340, 206, "THINGS", size=39.3),
+                _line(95, 400, 280, "Donald A. Norman", size=36.6),
+            ],
+            [],
+            ocr=True,
+        )
+        self.assertEqual(p2e.infer_book_title([page], ""), "The Design Of Everyday Things")
+        self.assertEqual(p2e.infer_cover_author([page]), "Donald A. Norman")
+
+    def test_a_comma_list_is_not_the_author(self):
+        page = p2e.Page(
+            1,
+            500,
+            720,
+            [
+                _line(40, 400, 40, "IBTSOT", size=80),
+                _line(40, 400, 160, "Principles, Patterns, and Practices", size=28),
+                _line(40, 300, 230, "Robert C. Martin", size=18),
+            ],
+            [],
+        )
+        self.assertEqual(p2e.infer_cover_author([page]), "Robert C. Martin")
+        cover = p2e.Page(
+            1,
+            500,
+            720,
+            [
+                _line(40, 420, 80, "Principles, Patterns, and Practices", size=47),
+                _line(40, 280, 400, "Robert C. Martin", size=40),
+            ],
+            [],
+            ocr=True,
+        )
+        copyright_page = p2e.Page(
+            4,
+            500,
+            720,
+            [
+                _line(40, 360, 80, "Agile Software", size=62),
+                _line(40, 300, 150, "Development", size=54),
+                _line(40, 280, 240, "Robert Cecil Martin", size=26),
+            ],
+            [],
+            ocr=True,
+        )
+        self.assertEqual(
+            p2e.infer_book_title([cover, copyright_page], ""),
+            "Agile Software Development",
+        )
+        self.assertEqual(p2e.infer_cover_author([cover, copyright_page]), "Robert C. Martin")
 
     def test_a_lowercase_ocr_line_joins_the_sentence(self):
         body = 12.8
