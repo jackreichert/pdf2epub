@@ -20,7 +20,7 @@ from pdf2epub_lib.chapters import (
 from pdf2epub_lib.extract import extract_images, extract_lines, load_font_catalog
 from pdf2epub_lib.joins import join_broken_sentences, merge_across_pages
 from pdf2epub_lib.model import Page, Result
-from pdf2epub_lib.ocr import fill_sparse_pages
+from pdf2epub_lib.ocr import fill_sparse_pages, refine_ocr_lines
 from pdf2epub_lib.prepare import (
     detect_body_size,
     dominant_color,
@@ -184,6 +184,7 @@ def convert(
     ocr_pages = fill_sparse_pages(pdf_path, pages, all_pages=True) if ocr else 0
     _require_text(pdf_path, pages, ocr=ocr)
     body = detect_body_size(pages)
+    refine_ocr_lines(pages, body)
     release_monospaced_body(pages)
     cutoff = heading_cutoff(pages, body)
     strip_phrases(pages, strip or [])
